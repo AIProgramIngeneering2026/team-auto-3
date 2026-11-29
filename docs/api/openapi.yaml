@@ -52,14 +52,20 @@ paths:
               simple: { value: { organization_id: "htl_0204" } }
       responses:
         "201":
-          description: Отчёт создан (или возвращён существующий при повторе ключа).
+          description: Отчёт создан, новый Job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Report" }
+        "200":
+          description: >
+            Повтор запроса с тем же Idempotency-Key и тем же телом: возвращается
+            прежний отчёт с текущим статусом, нового Job нет.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Report" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/OrganizationNotFound" }
         "409": { $ref: "#/components/responses/IdempotencyConflict" }
-        "503": { $ref: "#/components/responses/SourceUnavailable" }
 
   /reports/{report_id}:
     get:

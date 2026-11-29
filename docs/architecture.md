@@ -65,6 +65,7 @@ Dispatcher знает только интерфейс `Analyzer` и идёт з�
 stateDiagram-v2
     [*] --> created
     created --> collecting
+    created --> failed
     collecting --> analyzing
     analyzing --> done
     analyzing --> partial
@@ -85,6 +86,7 @@ stateDiagram-v2
 Разрешённые переходы и их причины:
 
 - `created → collecting`: Job взят в работу;
+- `created → failed`: помечается при восстановлении после перезапуска сервера (К9);
 - `collecting → analyzing`: отзывы собраны, хватает для вердикта;
 - `collecting → insufficient`: отзывов меньше `MIN_REVIEWS`, вердикт не строим;
 - `collecting → failed`: источник недоступен целиком после повторов;
