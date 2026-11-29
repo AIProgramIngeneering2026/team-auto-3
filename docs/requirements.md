@@ -141,6 +141,11 @@
 - `collecting → analyzing | insufficient | failed | cancelled`
 - `analyzing → done | partial | failed | cancelled`
 
+Частичный сбор фиксируется при переходе в `analyzing`: упавшие страницы
+учитываются там, и попасть в `partial` Job может только из `analyzing`. Падение
+отдельного анализатора переводит Job в `failed`; отзывы, помеченные анализатором
+как `skipped`, падением не считаются.
+
 Остальные состояния конечные. Любой другой переход, например `done → analyzing`,
 повторная отмена или `insufficient → collecting`, заканчивается ошибкой
 `invalid_transition`. Каждый переход записывается в историю со временем и
