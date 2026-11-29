@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Вердикт — сервис разбора отзывов
+  title: Вердикт - сервис разбора отзывов
   version: 0.1.0
   description: >
     Отчёт по организации: собирает отзывы из внешнего источника, прогоняет через
@@ -40,7 +40,7 @@ paths:
       description: >
         Идемпотентно по заголовку Idempotency-Key. Повтор запроса с тем же ключом
         и тем же телом возвращает прежний report_id и текущий статус без повторного
-        выполнения. Тот же ключ с другим телом — ошибка idempotency_conflict.
+        выполнения. Тот же ключ с другим телом - ошибка idempotency_conflict.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -97,7 +97,7 @@ paths:
       description: >
         Доступна из состояний created, collecting, analyzing. Отмена конечного
         состояния (done, partial, insufficient, failed, cancelled) и повторная
-        отмена — ошибка invalid_transition, состояние не меняется.
+        отмена - ошибка invalid_transition, состояние не меняется.
       parameters:
         - $ref: "#/components/parameters/ReportId"
       responses:
@@ -139,7 +139,7 @@ components:
   responses:
     BadRequest:
       description: >
-        Неверные параметры. code=invalid_params, в details.path — какое поле
+        Неверные параметры. code=invalid_params, в details.path - какое поле
         и что не так (например, "organization_id: обязательное поле",
         "limit: должно быть от 1 до 50").
       content:
@@ -152,7 +152,7 @@ components:
                 message: "Неверные параметры запроса"
                 details: { fields: { organization_id: "обязательное поле" } }
     OrganizationNotFound:
-      description: code=organization_not_found, в details — переданный идентификатор.
+      description: code=organization_not_found, в details - переданный идентификатор.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -170,14 +170,14 @@ components:
     IdempotencyConflict:
       description: >
         Тот же Idempotency-Key уже использован с другим телом запроса.
-        code=idempotency_conflict, в details — organization_id прежнего запроса.
+        code=idempotency_conflict, в details - organization_id прежнего запроса.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     InvalidTransition:
       description: >
         Переход не разрешён (в том числе отмена конечного состояния).
-        code=invalid_transition, в details — from и to.
+        code=invalid_transition, в details - from и to.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -266,4 +266,4 @@ components:
         trend:
           type: string
           enum: [improving, stable, worsening, unknown]
-          description: unknown — слишком мало отзывов за период для вывода.
+          description: unknown - слишком мало отзывов за период для вывода.
