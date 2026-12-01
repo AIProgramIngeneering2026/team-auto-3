@@ -61,9 +61,21 @@ GitHub Actions.
 
 ## Разработка
 
-Ядро в `src/verdict/`, тесты в `tests/`. Запуск тестов одной командой:
+Ядро в `src/verdict/`, API в `src/verdict/api/`, тесты в `tests/`.
+
+Запуск тестов одной командой:
 
     python -m pytest
+
+Миграции к пустой базе (SQLite):
+
+    python -m alembic upgrade head
+
+Запуск API локально:
+
+    python -m uvicorn verdict.api.app:create_default_app --factory --port 8080
+
+Контракт API: docs/api/openapi.yaml.
 
 ## Документы
 
