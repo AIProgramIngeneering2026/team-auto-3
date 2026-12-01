@@ -1,9 +1,6 @@
 """Интеграционные тесты API: обычный путь, ошибки, идемпотентность, recovery."""
 from __future__ import annotations
 
-import subprocess
-import sys
-
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from ..job import Job, JobStatus, Transition
@@ -126,7 +126,6 @@ class SqlStore:
 
     def reports_count(self, organization_id: str) -> int:
         with self._session.begin():
-            from sqlalchemy import func
             value = self._session.scalar(
                 select(func.count()).select_from(Report)
                 .where(Report.organization_id == organization_id)

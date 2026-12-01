@@ -16,10 +16,9 @@ from ..job import Job
 from ..registry import AnalyzerRegistry
 from ..analyzers.sentiment import SentimentAnalyzer
 from ..analyzers.suspicion import SuspicionAnalyzer
-from ..source import reviews_for, seed_organizations
+from ..source import reviews_for
 from .errors import install_error_handlers
 
-API_PREFIX = "/api/v1"
 
 
 def stub_scorer(text: str) -> int:

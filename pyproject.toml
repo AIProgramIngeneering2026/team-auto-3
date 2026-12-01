@@ -9,6 +9,7 @@ dependencies = [
     "alembic>=1.13",
     "httpx>=0.27",
     "uvicorn>=0.30",
+    "pyyaml>=6.0",
 ]
 
 [tool.pytest.ini_options]
