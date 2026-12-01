@@ -1,0 +1,190 @@
+"""Тесты Dispatcher, Registry и контракта анализаторов."""
+import pytest
+
+from verdict.analyzers.sentiment import SentimentAnalyzer
+from verdict.analyzers.suspicion import SuspicionAnalyzer
+from verdict.analyzer import Review
+from verdict.dispatcher import Dispatcher, MIN_REVIEWS
+from verdict.errors import InvalidParams, InvalidTransition, UnknownAnalyzer
+from verdict.job import Job, JobStatus
+from verdict.registry import AnalyzerRegistry
+
+
+def stub_scorer(text: str) -> int:
+    bad_words = ("ужас", "гряз", "дорого", "плохо", "bad", "dirty")
+    good_words = ("супер", "отличн", "чисто", "вкусн", "great", "super")
+    lowered = text.lower()
+    if any(w in lowered for w in bad_words):
+        return 1
+    if any(w in lowered for w in good_words):
+        return 5
+    return 3
+
+
+def make_reviews(count: int = MIN_REVIEWS, **overrides) -> list[Review]:
+    reviews = []
+    for i in range(count):
+        params = dict(
+            external_id=f"r{i}",
+            positive_part=f"Отличный завтрак номер {i}, всё чисто",
+            negative_part=f"Плохой wifi в комнате {i}",
+            author_score=7,
+            days_since=30,
+        )
+        params.update(overrides)
+        reviews.append(Review(**params))
+    return reviews
+
+
+def make_dispatcher() -> Dispatcher:
+    registry = AnalyzerRegistry()
+    registry.register(SuspicionAnalyzer())
+    registry.register(SentimentAnalyzer(scorer=stub_scorer))
+    return Dispatcher(registry)
+
+
+class TestDispatcherHappyPath:
+    def test_done_with_verdict(self):
+        job = Job(organization_id="htl_0204")
+        dispatcher = make_dispatcher()
+        result = dispatcher.run(job, make_reviews())
+
+        assert result.status is JobStatus.DONE
+        assert result.verdict["rating_total"] == 3.0
+        assert result.verdict["suspicious_count"] == 0
+        assert [t.to_status for t in job.history] == [
+            JobStatus.COLLECTING, JobStatus.ANALYZING, JobStatus.DONE,
+        ]
+
+    def test_partial_with_missing_share(self):
+        job = Job(organization_id="htl_0204")
+        result = make_dispatcher().run(job, make_reviews(), missing_share=0.2)
+
+        assert result.status is JobStatus.PARTIAL
+        assert result.verdict["missing_share"] == 0.2
+
+    def test_insufficient_when_few_reviews(self):
+        job = Job(organization_id="htl_0204")
+        result = make_dispatcher().run(job, make_reviews(MIN_REVIEWS - 1))
+
+        assert result.status is JobStatus.INSUFFICIENT
+        assert result.reason == "too_few_reviews"
+        assert result.verdict is None
+
+
+class TestDispatcherErrors:
+    def test_second_run_rejected(self):
+        """З1: повторный запуск того же Job отклоняется ядром."""
+        job = Job(organization_id="htl_0204")
+        dispatcher = make_dispatcher()
+        dispatcher.run(job, make_reviews())
+        with pytest.raises(InvalidTransition):
+            dispatcher.run(job, make_reviews())
+
+    def test_unknown_analyzer(self):
+        registry = AnalyzerRegistry()
+        with pytest.raises(UnknownAnalyzer) as exc_info:
+            registry.get("no_such_analyzer")
+        assert exc_info.value.code == "unknown_analyzer"
+        assert exc_info.value.field == "analyzers"
+
+    @pytest.mark.parametrize("field, overrides", [
+        ("author_score", {"author_score": 11}),
+        ("author_score", {"author_score": 0}),
+        ("days_since", {"days_since": -1}),
+        ("external_id", {"external_id": ""}),
+    ])
+    def test_invalid_params(self, field, overrides):
+        job = Job(organization_id="htl_0204")
+        reviews = make_reviews()
+        # Review неизменяемый: пересобираем первый отзыв с неверным полем
+        broken = Review(**{**vars(reviews[0]), **overrides})
+        with pytest.raises(InvalidParams) as exc_info:
+            make_dispatcher().run(job, [broken] + reviews[1:])
+        assert exc_info.value.field == field
+        assert job.status is JobStatus.CREATED  # упало до перехода, Job не тронут
+
+    def test_crashed_analyzer_fails_job(self):
+        class Crashed:
+            name = "crashed"
+
+            def analyze(self, reviews):
+                raise RuntimeError("bug")
+
+        registry = AnalyzerRegistry()
+        registry.register(Crashed())
+        job = Job(organization_id="htl_0204")
+        with pytest.raises(RuntimeError):
+            Dispatcher(registry).run(job, make_reviews())
+        assert job.status is JobStatus.FAILED
+        assert job.reason == "error"
+
+
+class TestAnalyzers:
+    def test_service_strings_filtered(self):
+        """Служебные строки датасета не доходят до скорера."""
+        scored: list[str] = []
+
+        def spy_scorer(text: str) -> int:
+            scored.append(text)
+            return 3
+
+        reviews = [Review("r1", "No Negative", "No Positive", 5, 10)]
+        result = SentimentAnalyzer(spy_scorer).analyze(reviews)
+
+        assert result.findings == ()
+        assert result.skipped == ("r1",)
+        assert scored == []
+
+    def test_sentiment_stars_per_part(self):
+        reviews = [Review("r1", "Super breakfast", "Dirty room", 8, 5)]
+        result = SentimentAnalyzer(stub_scorer).analyze(reviews)
+
+        assert [f.value["stars"] for f in result.findings] == [5, 1]
+
+    def test_suspicion_burst(self):
+        """Сценарий 3: плотность пятёрок в окне времени помечается."""
+        reviews = [
+            Review(f"r{i}", "Super everything great", "", 10, 1)
+            for i in range(12)
+        ]
+        result = SuspicionAnalyzer().analyze(reviews)
+        assert len(result.findings) == 12
+        assert all(f.value["rule"] == "burst" for f in result.findings)
+
+    def test_suspicion_short_clone(self):
+        reviews = [
+            Review("r1", "ok", "", 10, 10),
+            Review("r2", "OK", "", 10, 12),
+            Review("r3", "нормальный развёрнутый отзыв о номере и завтраке", "", 8, 9),
+        ]
+        result = SuspicionAnalyzer().analyze(reviews)
+        marked = {f.external_id for f in result.findings}
+        assert marked == {"r1", "r2"}
+
+    def test_suspicion_normal_distribution_not_flagged(self):
+        reviews = [
+            Review(f"r{i}", f"Хороший отзыв номер {i} с деталями", "шумно", 6, i * 20)
+            for i in range(25)
+        ]
+        result = SuspicionAnalyzer().analyze(reviews)
+        assert result.findings == ()
+
+    def test_verdict_two_ratings(self):
+        from verdict.composer import VerdictComposer
+        from verdict.analyzer import AnalyzerResult, Finding
+
+        sentiment = AnalyzerResult("sentiment", (
+            Finding("r1", "sentiment", {"stars": 5}),
+            Finding("r2", "sentiment", {"stars": 5}),
+            Finding("r3", "sentiment", {"stars": 1}),
+        ))
+        suspicion = AnalyzerResult("suspicion", (
+            Finding("r1", "suspicion", {"rule": "burst"}),
+            Finding("r2", "suspicion", {"rule": "burst"}),
+        ))
+        verdict = VerdictComposer().compose([sentiment, suspicion])
+
+        assert verdict["rating_total"] == 3.67
+        assert verdict["rating_excluding_suspicious"] == 1.0
+        assert verdict["suspicious_count"] == 2

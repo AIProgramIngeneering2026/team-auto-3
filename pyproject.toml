@@ -1,0 +1,9 @@
+[project]
+name = "verdict"
+version = "0.1.0"
+description = "Вердикт: сервис разбора отзывов об организациях"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
