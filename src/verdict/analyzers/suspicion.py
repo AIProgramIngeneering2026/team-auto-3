@@ -1,5 +1,7 @@
 """Детектор накрутки на правилах, без моделей.
 
+Получает уже нормализованные отзывы: служебные строки вырезаны конвейером.
+
 Правила из docs/requirements.md, сценарий 3:
 - burst: аномальная плотность максимальных оценок в коротком окне времени;
 - одинаковые сверхкороткие тексты;
@@ -51,7 +53,7 @@ class SuspicionAnalyzer:
     def _short_clones(self, reviews: list[Review], out: dict[str, str]) -> None:
         seen: dict[str, str] = {}
         for r in reviews:
-            text = (r.positive_part + r.negative_part).strip().lower()
+            text = f"{r.positive_part} {r.negative_part}".strip().lower()
             if len(text) > SHORT_TEXT_LIMIT or not text:
                 continue
             if text in seen:
@@ -63,7 +65,7 @@ class SuspicionAnalyzer:
     def _full_duplicates(self, reviews: list[Review], out: dict[str, str]) -> None:
         seen: dict[tuple[str, str], str] = {}
         for r in reviews:
-            key = (r.positive_part.strip().lower(), r.negative_part.strip().lower())
+            key = (r.positive_part.lower(), r.negative_part.lower())
             if not any(key):
                 continue
             if key in seen:

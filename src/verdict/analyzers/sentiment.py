@@ -3,19 +3,15 @@
 Модель подключается снаружи как scorer: ядро не импортирует transformers,
 в тестах работает детерминированная заглушка. В проде scorer строится
 из transformers pipeline (ревизия модели запинена в конфиге приложения).
+Части отзывов приходят уже нормализованными: служебные строки вырезаны.
 """
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol
 
 from ..analyzer import AnalyzerResult, Finding, Review
 
 ScoreFn = Callable[[str], int]
-
-
-class Scorer(Protocol):
-    def score(self, text: str) -> int: ...
 
 
 class SentimentAnalyzer:
@@ -28,13 +24,11 @@ class SentimentAnalyzer:
         findings: list[Finding] = []
         skipped: list[str] = []
         for review in reviews:
-            positive, negative = review.normalized_parts()
-            if not positive and not negative:
+            parts = (review.positive_part.strip(), review.negative_part.strip())
+            if not any(parts):
                 skipped.append(review.external_id)
                 continue
-            for part in (positive, negative):
-                if not part:
-                    continue
-                stars = self._score(part)
-                findings.append(Finding(review.external_id, "sentiment", {"stars": stars}))
+            for part in parts:
+                if part:
+                    findings.append(Finding(review.external_id, "sentiment", {"stars": self._score(part)}))
         return AnalyzerResult(self.name, tuple(findings), tuple(skipped))

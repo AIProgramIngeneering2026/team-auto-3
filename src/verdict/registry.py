@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .analyzer import Analyzer
-from .errors import UnknownAnalyzer
+from .errors import AnalyzerAlreadyRegistered, UnknownAnalyzer
 
 
 class AnalyzerRegistry:
@@ -10,6 +10,11 @@ class AnalyzerRegistry:
         self._analyzers: dict[str, Analyzer] = {}
 
     def register(self, analyzer: Analyzer) -> None:
+        if analyzer.name in self._analyzers:
+            raise AnalyzerAlreadyRegistered(
+                f"анализатор с именем {analyzer.name} уже зарегистрирован",
+                field=analyzer.name,
+            )
         self._analyzers[analyzer.name] = analyzer
 
     def get(self, name: str) -> Analyzer:

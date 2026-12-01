@@ -3,9 +3,11 @@ import pytest
 
 from verdict.analyzers.sentiment import SentimentAnalyzer
 from verdict.analyzers.suspicion import SuspicionAnalyzer
-from verdict.analyzer import Review
+from verdict.analyzer import AnalyzerResult, Finding, Review
 from verdict.dispatcher import Dispatcher, MIN_REVIEWS
-from verdict.errors import InvalidParams, InvalidTransition, UnknownAnalyzer
+from verdict.errors import (
+    AnalyzerAlreadyRegistered, AnalyzerCrashed, InvalidParams, InvalidTransition, UnknownAnalyzer,
+)
 from verdict.job import Job, JobStatus
 from verdict.registry import AnalyzerRegistry
 
@@ -69,7 +71,7 @@ class TestDispatcherHappyPath:
 
         assert result.status is JobStatus.INSUFFICIENT
         assert result.reason == "too_few_reviews"
-        assert result.verdict is None
+        assert result.verdict == {"reviews_count": MIN_REVIEWS - 1}
 
 
 class TestDispatcherErrors:
@@ -114,27 +116,34 @@ class TestDispatcherErrors:
         registry = AnalyzerRegistry()
         registry.register(Crashed())
         job = Job(organization_id="htl_0204")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(AnalyzerCrashed) as exc_info:
             Dispatcher(registry).run(job, make_reviews())
+        assert exc_info.value.code == "analyzer_crashed"
+        assert exc_info.value.field == "crashed"
         assert job.status is JobStatus.FAILED
         assert job.reason == "error"
 
 
 class TestAnalyzers:
-    def test_service_strings_filtered(self):
-        """Служебные строки датасета не доходят до скорера."""
+    def test_service_strings_never_scored(self):
+        """Служебные строки датасета вырезаются конвейером, до скорера не доходят."""
         scored: list[str] = []
 
         def spy_scorer(text: str) -> int:
             scored.append(text)
             return 3
 
-        reviews = [Review("r1", "No Negative", "No Positive", 5, 10)]
-        result = SentimentAnalyzer(spy_scorer).analyze(reviews)
+        registry = AnalyzerRegistry()
+        registry.register(SuspicionAnalyzer())
+        registry.register(SentimentAnalyzer(spy_scorer))
+        reviews = make_reviews(positive_part="No Negative", negative_part="No Positive")
 
-        assert result.findings == ()
-        assert result.skipped == ("r1",)
-        assert scored == []
+        job = Job(organization_id="htl_0204")
+        result = Dispatcher(registry).run(job, reviews)
+
+        assert scored == []                       # скорер не вызван ни разу
+        assert result.status is JobStatus.FAILED  # находок нет: успеха без работы не бывает
+        assert result.reason == "no_findings"
 
     def test_sentiment_stars_per_part(self):
         reviews = [Review("r1", "Super breakfast", "Dirty room", 8, 5)]
@@ -188,3 +197,77 @@ class TestAnalyzers:
         assert verdict["rating_total"] == 3.67
         assert verdict["rating_excluding_suspicious"] == 1.0
         assert verdict["suspicious_count"] == 2
+
+
+class TestReviewFixes:
+    """Дыры, найденные ревью перед сдачей."""
+
+    @pytest.mark.parametrize("bad_share", [1.5, -0.1, 1.0])
+    def test_missing_share_validated(self, bad_share):
+        job = Job(organization_id="htl_0204")
+        with pytest.raises(InvalidParams) as exc_info:
+            make_dispatcher().run(job, make_reviews(), missing_share=bad_share)
+        assert exc_info.value.field == "missing_share"
+        assert job.status is JobStatus.CREATED
+
+    def test_empty_registry_rejected(self):
+        with pytest.raises(InvalidParams) as exc_info:
+            Dispatcher(AnalyzerRegistry())
+        assert exc_info.value.field == "analyzers"
+
+    def test_registry_duplicate_name(self):
+        registry = AnalyzerRegistry()
+        registry.register(SuspicionAnalyzer())
+        with pytest.raises(AnalyzerAlreadyRegistered):
+            registry.register(SuspicionAnalyzer())
+
+    def test_composer_crash_fails_job(self):
+        """Падение композера переводит Job в failed, а не в вечный analyzing."""
+        class BrokenComposer:
+            def compose(self, results):
+                raise KeyError("bug")
+
+        registry = AnalyzerRegistry()
+        registry.register(SuspicionAnalyzer())
+        registry.register(SentimentAnalyzer(stub_scorer))
+        job = Job(organization_id="htl_0204")
+        with pytest.raises(AnalyzerCrashed) as exc_info:
+            Dispatcher(registry, composer=BrokenComposer()).run(job, make_reviews())
+        assert exc_info.value.field == "composer"
+        assert job.status is JobStatus.FAILED
+        assert job.reason == "error"
+
+    def test_z3_dispatcher_level(self):
+        """З3 на уровне конвейера: отменённый Job в работу не идёт."""
+        job = Job(organization_id="htl_0204")
+        job.cancel()
+        with pytest.raises(InvalidTransition):
+            make_dispatcher().run(job, make_reviews())
+
+    def test_partial_results_discarded_on_crash(self):
+        """Первый анализатор отработал, второй упал: Job в failed, вердикта нет."""
+        order = []
+
+        class Ok:
+            name = "ok"
+
+            def analyze(self, reviews):
+                order.append("ok")
+                return AnalyzerResult("ok", (Finding("r0", "sentiment", {"stars": 5}),))
+
+        class Bad:
+            name = "bad"
+
+            def analyze(self, reviews):
+                order.append("bad")
+                raise RuntimeError("bug")
+
+        registry = AnalyzerRegistry()
+        registry.register(Ok())
+        registry.register(Bad())
+        job = Job(organization_id="htl_0204")
+        with pytest.raises(AnalyzerCrashed):
+            Dispatcher(registry).run(job, make_reviews())
+        assert order == ["ok", "bad"]
+        assert job.status is JobStatus.FAILED
+        assert job.verdict is None

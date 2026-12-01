@@ -22,6 +22,16 @@ class UnknownAnalyzer(DomainError):
     code = "unknown_analyzer"
 
 
+class AnalyzerAlreadyRegistered(DomainError):
+    """Имя в Registry уже занято: тихая перезапись прячет ошибку конфигурации."""
+    code = "analyzer_already_registered"
+
+
+class AnalyzerCrashed(DomainError):
+    """Анализатор упал исключением: это баг, Job переводится в failed."""
+    code = "analyzer_crashed"
+
+
 class InvalidParams(DomainError):
     """Неверные параметры: поле указано в field."""
     code = "invalid_params"

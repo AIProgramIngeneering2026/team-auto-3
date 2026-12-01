@@ -1,25 +1,24 @@
 """Сборка вердикта из результатов анализаторов.
 
+Композер разбирает находки по Finding.kind и не знает имён анализаторов:
+новый анализатор, выдающий знакомые kind, подхватывается без правок.
 Вердикт первой версии: средняя тональность, рейтинг без подозрительных
 отзывов и доля негатива. Затухание по времени и аспекты появятся вместе
 с AspectAnalyzer, каркас уже готов их принять.
 """
 from __future__ import annotations
 
-from .analyzer import AnalyzerResult
+from .analyzer import AnalyzerResult, Finding
 
 
 class VerdictComposer:
     def compose(self, results: list[AnalyzerResult]) -> dict:
-        stars: dict[str, int] = {}
+        stars: dict[str, list[int]] = {}
         suspicious: set[str] = set()
 
         for result in results:
-            if result.analyzer == "suspicion":
-                suspicious = {f.external_id for f in result.findings}
-            elif result.analyzer == "sentiment":
-                for finding in result.findings:
-                    stars.setdefault(finding.external_id, []).append(finding.value["stars"])
+            for finding in result.findings:
+                self._consume(finding, stars, suspicious)
 
         all_ids = set(stars)
         clean_ids = all_ids - suspicious
@@ -42,3 +41,10 @@ class VerdictComposer:
             "negative_share": negative_share(all_ids),
             "suspicious_count": len(suspicious),
         }
+
+    @staticmethod
+    def _consume(finding: Finding, stars: dict[str, list[int]], suspicious: set[str]) -> None:
+        if finding.kind == "sentiment":
+            stars.setdefault(finding.external_id, []).append(finding.value["stars"])
+        elif finding.kind == "suspicion":
+            suspicious.add(finding.external_id)
