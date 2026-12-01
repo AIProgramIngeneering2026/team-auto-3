@@ -59,6 +59,12 @@ Python 3.13, FastAPI, SQLAlchemy 2 + Alembic (SQLite, позже PostgreSQL), ht
 transformers (сентимент и zero-shot), structlog, pytest, Docker Compose,
 GitHub Actions.
 
+## Разработка
+
+Ядро в `src/verdict/`, тесты в `tests/`. Запуск тестов одной командой:
+
+    python -m pytest
+
 ## Документы
 
 - Сценарии и жизненный цикл отчёта: [docs/requirements.md](docs/requirements.md)
