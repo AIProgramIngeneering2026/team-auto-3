@@ -1,7 +1,9 @@
-"""Интерфейс хранилища отчётов (практика 3, ядро).
+"""Интерфейсы хранилища (практика 3, ядро).
 
-Ядро знает только этот интерфейс; реализация в памяти остаётся
+Ядро знает только протокол ReportStore; реализация в памяти остаётся
 для модульных тестов, SQL-реализация живёт в verdict.db.repo.
+Отдельный ApiStore добавляет методы, которые нужны API-слою:
+идемпотентные ключи и справочник организаций.
 """
 from __future__ import annotations
 
@@ -24,14 +26,26 @@ class ReportStore(Protocol):
         ...
 
 
-class IdempotencyStore(Protocol):
-    def get(self, key: str) -> tuple[str, str] | None:
+class ApiStore(Protocol):
+    """Методы хранилища, на которые опирается API-слой."""
+
+    def organization_exists(self, organization_id: str) -> bool: ...
+
+    def key_info(self, key: str) -> tuple[str, str] | None:
         """(report_id, body_hash) по ключу либо None."""
         ...
 
-    def bind(self, key: str, report_id: str, body_hash: str) -> bool:
-        """Связать ключ с отчётом. False, если ключ уже занят."""
+    def create_with_key(self, job: Job, key: str, body_hash: str) -> tuple[str, str] | None:
+        """Связать ключ с отчётом одной транзакцией.
+
+        Возвращает (report_id, body_hash) уже связанного отчёта,
+        если ключ занят, иначе None и новый отчёт создан.
+        """
         ...
+
+    def find_organizations(self, name: str | None, city: str | None, limit: int) -> list: ...
+
+    def reports_count(self, organization_id: str) -> int: ...
 
 
 class InMemoryStore:
@@ -50,11 +64,20 @@ class InMemoryStore:
     def active_ids(self) -> list[str]:
         return [job.id for job in self._jobs.values() if not job.finished]
 
-    def get_key(self, key: str) -> tuple[str, str] | None:
+    def key_info(self, key: str) -> tuple[str, str] | None:
         return self._keys.get(key)
 
-    def bind(self, key: str, report_id: str, body_hash: str) -> bool:
-        if key in self._keys:
-            return False
-        self._keys[key] = (report_id, body_hash)
-        return True
+    def create_with_key(self, job: Job, key: str, body_hash: str) -> tuple[str, str] | None:
+        existing = self._keys.get(key)
+        if existing is not None:
+            return existing
+        self._keys[key] = (job.id, body_hash)
+        self.save(job)
+        return None
+
+    def reports_count(self, organization_id: str) -> int:
+        return sum(1 for job in self._jobs.values()
+                   if job.organization_id == organization_id)
+
+    def organization_exists(self, organization_id: str) -> bool:
+        return any(job.organization_id == organization_id for job in self._jobs.values())

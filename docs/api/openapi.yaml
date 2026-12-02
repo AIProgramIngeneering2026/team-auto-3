@@ -72,8 +72,8 @@ paths:
       summary: Статус и результат отчёта
       description: >
         Пока Job не дошёл до конечного состояния, поле verdict отсутствует.
-        В состояниях done и partial вердикт есть; в partial дополнительно поле
-        coverage показывает долю неполученных отзывов.
+        В состояниях done и partial вердикт есть; в partial внутри вердикта
+        поле missing_share показывает долю неполученных отзывов.
       parameters:
         - $ref: "#/components/parameters/ReportId"
       responses:
@@ -140,7 +140,7 @@ components:
       name: report_id
       in: path
       required: true
-      schema: { type: string, pattern: "^rep_[0-9]+$" }
+      schema: { type: string, pattern: "^rep_[0-9a-f]+$" }
 
   responses:
     BadRequest:
@@ -245,12 +245,8 @@ components:
         reason:
           type: string
           description: Заполняется в недостаточных и отказных состояниях.
-          enum: [too_few_reviews, source_unavailable, cancelled_by_client, error]
-        coverage:
-          type: number
-          format: float
-          description: Доля неполученных отзывов, только для status=partial.
-          examples: [0.2]
+          enum: [too_few_reviews, source_unavailable, cancelled_by_client,
+                 error, restart, no_findings]
         verdict: { $ref: "#/components/schemas/Verdict" }
 
     Verdict:
