@@ -102,7 +102,14 @@ class Dispatcher:
                 f"missing_share={missing_share}, ожидается 0..1",
                 field="missing_share",
             )
+        seen_ids: set[str] = set()
         for review in reviews:
+            if review.external_id in seen_ids:
+                raise InvalidParams(
+                    f"повтор external_id={review.external_id}",
+                    field="external_id",
+                )
+            seen_ids.add(review.external_id)
             if not review.external_id.strip():
                 raise InvalidParams("пустой идентификатор отзыва", field="external_id")
             if not 1 <= review.author_score <= 10:

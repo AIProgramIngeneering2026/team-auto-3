@@ -13,9 +13,13 @@ from .job import Job
 
 
 class ReportStore(Protocol):
-    def save(self, job: Job) -> None:
+    def save(self, job: Job, expected_status=None) -> None:
         """Сохранить Job целиком: состояние, вердикт и историю переходов
-        в одной транзакции. Применяется всё или ничего."""
+        в одной транзакции. Применяется всё или ничего.
+
+        expected_status защищает от гонки: если в базе статус уже другой
+        (отчёт отменили параллельно), сохранение отклоняется.
+        """
         ...
 
     def get(self, report_id: str) -> Job | None:
@@ -55,7 +59,12 @@ class InMemoryStore:
         self._jobs: dict[str, Job] = {}
         self._keys: dict[str, tuple[str, str]] = {}
 
-    def save(self, job: Job) -> None:
+    def save(self, job: Job, expected_status=None) -> None:
+        current = self._jobs.get(job.id)
+        if current is not None and expected_status is not None \
+                and current.status is not expected_status:
+            from .db.repo import ConcurrentUpdate
+            raise ConcurrentUpdate(f"отчёт {job.id} изменился")
         self._jobs[job.id] = job
 
     def get(self, report_id: str) -> Job | None:

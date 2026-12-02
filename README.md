@@ -67,6 +67,13 @@ GitHub Actions.
 
     python -m pytest
 
+С покрытием (порог 80%):
+
+    python -m pytest --cov=verdict --cov-report=term-missing
+
+CI гоняет то же самое на каждый PR (.github/workflows/ci.yml).
+Стратегия тестирования: docs/testing.md.
+
 Миграции к пустой базе (SQLite):
 
     python -m alembic upgrade head

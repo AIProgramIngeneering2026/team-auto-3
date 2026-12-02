@@ -18,8 +18,9 @@ from ..analyzers.sentiment import SentimentAnalyzer
 from ..analyzers.suspicion import SuspicionAnalyzer
 from ..db.repo import SqlStore, body_hash
 from ..dispatcher import Dispatcher
+from ..db.repo import ConcurrentUpdate
 from ..errors import DomainError, InvalidParams
-from ..job import Job
+from ..job import Job, JobStatus
 from ..registry import AnalyzerRegistry
 from ..source import reviews_for
 from .errors import install_error_handlers
@@ -126,6 +127,7 @@ def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None
         job = store.get(report_id)
         if job is None:
             raise DomainError("отчёт не найден", code="report_not_found", field=report_id)
+        prior_status = job.status
         try:
             job.cancel()
         except DomainError:
@@ -133,7 +135,7 @@ def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None
                 "переход не разрешён", code="invalid_transition",
                 from_state=job.status.value, to_state="cancelled",
             ) from None
-        store.save(job)
+        store.save(job, expected_status=prior_status)
         return serialize(job)
 
     @app.get("/organizations")
@@ -154,18 +156,27 @@ def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None
 
 
 def _run_report(store_factory: StoreFactory, dispatcher: Dispatcher, report_id: str) -> None:
-    """Фоновое выполнение отчёта. Падение анализатора сохраняет Job
-    в failed: состояние не теряется (пункт 5 чек-листа p4)."""
+    """Фоновое выполнение отчёта. Любое падение сохраняет Job в failed,
+    включая не-доменные исключения источника (готовность к p6)."""
     store = store_factory()
     try:
         job = store.get(report_id)
         if job is None or job.finished:
             return
+        prior_status = job.status
         try:
             dispatcher.run(job, reviews_for(job.organization_id))
         except DomainError:
             logger.exception("отчёт %s упал при анализе", report_id)
-        store.save(job)
+        except Exception:
+            logger.exception("отчёт %s упал вне домена, помечаем failed", report_id)
+            if not job.finished:
+                job.transition(JobStatus.FAILED, reason="error")
+        try:
+            store.save(job, expected_status=prior_status)
+        except ConcurrentUpdate:
+            # отчёт изменили параллельно (например, отменили): не затираем
+            logger.info("отчёт %s изменился во время выполнения, результат не сохранён", report_id)
     finally:
         store.close()
 

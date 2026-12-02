@@ -271,3 +271,24 @@ class TestReviewFixes:
         assert order == ["ok", "bad"]
         assert job.status is JobStatus.FAILED
         assert job.verdict is None
+
+
+class TestAttackFindings:
+    """Находки атакующего прогона ИИ (пункт 5.6): повторы, гонки, границы."""
+
+    def test_duplicate_external_id_rejected(self):
+        from verdict.analyzer import Review as R
+
+        reviews = make_reviews()
+        clone = R(**{**vars(reviews[1]), "external_id": reviews[0].external_id})
+        job = Job(organization_id="htl_0204")
+        with pytest.raises(InvalidParams) as exc_info:
+            make_dispatcher().run(job, [reviews[0], clone] + reviews[2:])
+        assert exc_info.value.field == "external_id"
+        assert job.status is JobStatus.CREATED
+
+    def test_partial_verdict_has_skipped_count(self):
+        job = Job(organization_id="htl_0204")
+        result = make_dispatcher().run(job, make_reviews(), missing_share=0.2)
+        assert result.status is JobStatus.PARTIAL
+        assert result.verdict["skipped_count"] == 0
