@@ -198,8 +198,13 @@ def create_default_app() -> FastAPI:
 
 def _recover_on_startup(store: SqlStore) -> None:
     """К9: незавершённые отчёты помечаются failed, не воскрешаются."""
-    for report_id in store.active_ids():
-        job = store.get(report_id)
-        if job is not None and job.recover():
-            store.save(job)
-    store.close()
+    try:
+        for report_id in store.active_ids():
+            job = store.get(report_id)
+            if job is None:
+                continue
+            prior_status = job.status
+            if job.recover():
+                store.save(job, expected_status=prior_status)
+    finally:
+        store.close()

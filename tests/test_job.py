@@ -13,12 +13,22 @@ def make_job() -> Job:
 class TestTransitionMatrix:
     """5.2: вся таблица переходов одной параметризацией, включая запрещённые."""
 
+    # ожидание скопировано из docs/requirements.md, а не из кода:
+    # тест ловит и неверную таблицу в Job, и сломанный guard
+    EXPECTED = {
+        JobStatus.CREATED: {JobStatus.COLLECTING, JobStatus.FAILED, JobStatus.CANCELLED},
+        JobStatus.COLLECTING: {JobStatus.ANALYZING, JobStatus.INSUFFICIENT, JobStatus.FAILED, JobStatus.CANCELLED},
+        JobStatus.ANALYZING: {JobStatus.DONE, JobStatus.PARTIAL, JobStatus.FAILED, JobStatus.CANCELLED},
+        JobStatus.DONE: set(), JobStatus.PARTIAL: set(), JobStatus.INSUFFICIENT: set(),
+        JobStatus.FAILED: set(), JobStatus.CANCELLED: set(),
+    }
+
     @pytest.mark.parametrize("from_status", list(JobStatus))
     @pytest.mark.parametrize("to_status", list(JobStatus))
-    def test_table_when_transition_attempted_then_matches_table(self, from_status, to_status):
+    def test_table_when_transition_attempted_then_matches_requirements(self, from_status, to_status):
         job = make_job()
         job.status = from_status
-        allowed = to_status in TRANSITIONS[from_status]
+        allowed = to_status in self.EXPECTED[from_status]
         if allowed:
             job.transition(to_status)
             assert job.status is to_status

@@ -8,12 +8,15 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
       - name: Установка зависимостей
-        run: pip install -e . pytest pytest-cov
+        run: pip install -e . --group dev
       - name: Тесты с покрытием, порог 80%
         run: python -m pytest --cov=verdict --cov-fail-under=80 --cov-report=term-missing
