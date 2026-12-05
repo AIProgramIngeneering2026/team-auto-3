@@ -3,7 +3,23 @@ name = "verdict"
 version = "0.1.0"
 description = "Вердикт: сервис разбора отзывов об организациях"
 requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "sqlalchemy>=2.1",
+    "alembic>=1.13",
+    "httpx>=0.27",
+    "uvicorn>=0.30",
+    "pyyaml>=6.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["verdict", "verdict.api", "verdict.db", "verdict.analyzers"]
+package-dir = {"" = "src"}
