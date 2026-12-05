@@ -60,13 +60,16 @@ class SqlStore:
     def close(self) -> None:
         self._session.close()
 
-    def save(self, job: Job) -> None:
+    def save(self, job: Job, expected_status: JobStatus | None = None) -> None:
         try:
             with self._session.begin():
                 row = self._session.get(Report, job.id)
                 if row is None:
                     row = Report(id=job.id, organization_id=job.organization_id)
                     self._session.add(row)
+                elif expected_status is not None and row.status != expected_status.value:
+                    raise ConcurrentUpdate(
+                        f"отчёт {job.id} изменился, ожидался статус {expected_status.value}")
                 job_to_row(job, row)
                 self._session.query(ReportTransition).filter(
                     ReportTransition.report_id == job.id).delete()
@@ -136,14 +139,18 @@ class SqlStore:
             return row.report_id, row.body_hash
 
     def find_organizations(self, name: str | None, city: str | None, limit: int) -> list:
-        stmt = select(Organization)
-        if name:
-            stmt = stmt.where(Organization.name.ilike(f"%{_escape(name)}%", escape="\\"))
-        if city:
-            stmt = stmt.where(Organization.city.ilike(f"%{_escape(city)}%", escape="\\"))
-        stmt = stmt.order_by(Organization.id).limit(limit)
+        # lower() в SQLite ASCII-only, ilike портит unicode-регистр (Café, Hôtel):
+        # фильтруем на стороне Python, справочник маленький
         with self._session.begin():
-            return list(self._session.scalars(stmt).all())
+            rows = list(self._session.scalars(
+                select(Organization).order_by(Organization.id)).all())
+        def matches(row: Organization) -> bool:
+            hay = f"{row.name} {row.city}".casefold()
+            return all(
+                needle.casefold() in hay
+                for needle in (name, city) if needle
+            )
+        return [row for row in rows if matches(row)][:limit]
 
     def reports_count(self, organization_id: str) -> int:
         with self._session.begin():
@@ -156,7 +163,3 @@ class SqlStore:
     def organization_exists(self, organization_id: str) -> bool:
         with self._session.begin():
             return self._session.get(Organization, organization_id) is not None
-
-
-def _escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

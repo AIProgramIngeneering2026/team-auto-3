@@ -15,7 +15,7 @@ from verdict.source import seed_organizations
 KEY = "test-key-0001"
 
 
-def make_env(tmp_path, dispatcher=None):
+def make_env(tmp_path, dispatcher=None, dispatcher_factory=None):
     db_url = f"sqlite:///{tmp_path / 'test.db'}"
     engine = make_engine(db_url)
     Base.metadata.create_all(engine)
@@ -28,7 +28,9 @@ def make_env(tmp_path, dispatcher=None):
     def store_factory() -> SqlStore:
         return SqlStore(factory())
 
-    app = create_app(store_factory, dispatcher=dispatcher)
+    # dispatcher_factory нужен, когда диспетчеру требуется сам стор (тесты гонок)
+    effective = dispatcher_factory(store_factory) if dispatcher_factory else dispatcher
+    app = create_app(store_factory, dispatcher=effective)
     return TestClient(app), store_factory, factory
 
 
@@ -225,3 +227,156 @@ class TestFailuresAndRecovery:
         fresh.close()
         assert fetched.status.value == "failed"
         assert fetched.reason == "restart"
+
+
+class TestAttackFindings:
+    """Находки атакующего прогона ИИ (пункт 5.6)."""
+
+    def test_source_crash_marks_report_failed(self, tmp_path):
+        """Не-доменное падение (сбой источника) сохраняет failed, не висит в created."""
+        class ExplodingDispatcher:
+            def run(self, job, reviews, **kwargs):
+                raise RuntimeError("connection refused")
+
+        api, _, _ = make_env(tmp_path, dispatcher=ExplodingDispatcher())
+        report = api.post(
+            "/reports", json={"organization_id": "htl_0000"},
+            headers={"Idempotency-Key": "crash-key-002"},
+        ).json()
+        fetched = api.get(f"/reports/{report['id']}")
+        assert fetched.json()["status"] == "failed"
+        assert fetched.json()["reason"] == "error"
+
+    def test_cancel_during_background_run_stays_cancelled(self, tmp_path):
+        """Гонка: отмена прилетела, пока фон выполнял отчёт. Отмена не затирается."""
+        from verdict.job import JobStatus
+
+        class CancelMidRun:
+            def __init__(self, factory):
+                self._inner = build_dispatcher()
+                self._factory = factory
+
+            def run(self, job, reviews, **kwargs):
+                rival = self._factory()          # второй клиент параллельно отменяет
+                fresh = rival.get(job.id)
+                fresh.cancel()
+                rival.save(fresh, expected_status=JobStatus.CREATED)
+                rival.close()
+                return self._inner.run(job, reviews, **kwargs)
+
+        api, store_factory, _ = make_env(tmp_path, dispatcher_factory=CancelMidRun)
+
+        report = api.post(
+            "/reports", json={"organization_id": "htl_0000"},
+            headers={"Idempotency-Key": "race-key-001"},
+        ).json()
+        check = store_factory()
+        final = check.get(report["id"])
+        check.close()
+        assert final.status is JobStatus.CANCELLED
+
+    @pytest.mark.parametrize("query,expected_count", [
+        ("vienna", 1), ("VIENNA", 1),           # ascii-регистр
+        ("__", 0), ("100%H%tel", 0),            # wildcards не срабатывают
+        ("amsterdam", 1), ("AMSTERDAM", 1),
+    ])
+    def test_search_case_and_wildcards(self, client, query, expected_count):
+        api, _ = client
+        response = api.get("/organizations", params={"city": query})
+        assert len(response.json()) == expected_count
+
+    @pytest.mark.parametrize("length,expected_status", [
+        (7, 400), (8, 201), (64, 201), (65, 400),
+    ])
+    def test_idempotency_key_length_boundaries(self, client, length, expected_status):
+        api, _ = client
+        response = api.post(
+            "/reports", json={"organization_id": "htl_0000"},
+            headers={"Idempotency-Key": "k" * length},
+        )
+        assert response.status_code == expected_status
+
+    def test_concurrent_same_key_returns_single_report(self, tmp_path):
+        """Гонка двух созданий с одним ключом: ветка IntegrityError достаёт существующий отчёт."""
+        from unittest.mock import patch
+
+        from verdict.db.models import IdempotencyKey
+        from verdict.db.repo import SqlStore
+        from verdict.source import seed_organizations
+        from verdict.job import Job
+        from verdict.db.models import Base, Organization
+        from sqlalchemy.orm import sessionmaker
+
+        engine = make_engine(f"sqlite:///{tmp_path / 'race.db'}")
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(engine, expire_on_commit=False)
+        with factory() as session:
+            with session.begin():
+                session.add_all(Organization(**row) for row in seed_organizations())
+
+        winner = SqlStore(factory())
+        job = Job(organization_id="htl_0000")
+        assert winner.create_with_key(job, "race-double-key", "hash-x") is None
+        winner.close()
+
+        loser_store = SqlStore(factory())
+        original_get = loser_store._session.get
+        calls = {"n": 0}
+
+        def blind_first_time(model, pk, **kw):
+            if model is IdempotencyKey:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return None  # обе транзакции увидели ключ свободным
+            return original_get(model, pk, **kw)
+
+        with patch.object(loser_store._session, "get", side_effect=blind_first_time):
+            loser = Job(organization_id="htl_0000")
+            bound = loser_store.create_with_key(loser, "race-double-key", "hash-x")
+        loser_store.close()
+        assert bound == (job.id, "hash-x")  # проигравший получил существующий отчёт
+
+        count = SqlStore(factory())
+        assert count.reports_count("htl_0000") == 1
+        count.close()
+
+
+class TestErrorContract:
+    """5.3: единый формат и правильный статус у всех ошибок одной параметризацией."""
+
+    @pytest.mark.parametrize("method,path,kwargs,expected_status,expected_code", [
+        ("get", "/reports/rep_nosuch", {}, 404, "report_not_found"),
+        ("post", "/reports", {"json": {"organization_id": "htl_0000"}}, 400, "invalid_params"),
+        ("post", "/reports", {"json": {"organization_id": "htl_9999"},
+                              "headers": {"Idempotency-Key": "fmt-check-01"}}, 404,
+         "organization_not_found"),
+        ("get", "/organizations", {}, 400, "invalid_params"),
+    ])
+    def test_errors_when_raised_then_single_format_and_status(
+            self, client, method, path, kwargs, expected_status, expected_code):
+        api, _ = client
+        response = getattr(api, method)(path, **kwargs)
+        assert response.status_code == expected_status
+        body = response.json()
+        assert set(body) == {"code", "message", "details"}
+        assert body["code"] == expected_code
+        assert isinstance(body["message"], str) and body["message"]
+
+
+class TestIdempotencyAcrossRestart:
+    def test_replay_same_key_after_restart(self, tmp_path):
+        """Ключи в БД: рестарт сервиса не ломает идемпотентность."""
+        api, _, _ = make_env(tmp_path)
+        first = api.post(
+            "/reports", json={"organization_id": "htl_0003"},
+            headers={"Idempotency-Key": "restart-replay"},
+        )
+        assert first.status_code == 201
+
+        api2, _, _ = make_env(tmp_path)   # новый процесс
+        second = api2.post(
+            "/reports", json={"organization_id": "htl_0003"},
+            headers={"Idempotency-Key": "restart-replay"},
+        )
+        assert second.status_code == 200
+        assert second.json()["id"] == first.json()["id"]

@@ -9,8 +9,27 @@ def make_job() -> Job:
     return Job(organization_id="htl_0204")
 
 
+
+class TestTransitionMatrix:
+    """5.2: вся таблица переходов одной параметризацией, включая запрещённые."""
+
+    @pytest.mark.parametrize("from_status", list(JobStatus))
+    @pytest.mark.parametrize("to_status", list(JobStatus))
+    def test_table_when_transition_attempted_then_matches_table(self, from_status, to_status):
+        job = make_job()
+        job.status = from_status
+        allowed = to_status in TRANSITIONS[from_status]
+        if allowed:
+            job.transition(to_status)
+            assert job.status is to_status
+        else:
+            with pytest.raises(InvalidTransition):
+                job.transition(to_status)
+            assert job.status is from_status
+
+
 class TestHappyPath:
-    def test_created_to_done(self):
+    def test_job_when_happy_path_then_reaches_done(self):
         job = make_job()
         job.transition(JobStatus.COLLECTING)
         job.transition(JobStatus.ANALYZING)
@@ -20,13 +39,13 @@ class TestHappyPath:
             JobStatus.COLLECTING, JobStatus.ANALYZING, JobStatus.DONE,
         ]
 
-    def test_history_keeps_reason(self):
+    def test_history_when_transition_with_reason_then_reason_kept(self):
         job = make_job()
         job.transition(JobStatus.FAILED, reason="restart")
         assert job.history[0].reason == "restart"
         assert job.reason == "restart"
 
-    def test_terminal_states_have_no_exits(self):
+    def test_terminal_states_when_finished_then_no_exits(self):
         for status in (JobStatus.DONE, JobStatus.PARTIAL, JobStatus.INSUFFICIENT,
                        JobStatus.FAILED, JobStatus.CANCELLED):
             assert TRANSITIONS[status] == frozenset()
@@ -35,7 +54,7 @@ class TestHappyPath:
 class TestSabotage:
     """Каждое злодействе с пары: таблица его не пропускает."""
 
-    def test_z1_no_second_run(self):
+    def test_job_when_work_already_running_then_second_start_rejected(self):
         """З1 Двойная работа: в одном Job не бывает двух проходов работы."""
         job = make_job()
         job.transition(JobStatus.COLLECTING)
@@ -45,7 +64,7 @@ class TestSabotage:
             job.transition(JobStatus.COLLECTING)
         assert job.status is JobStatus.ANALYZING
 
-    def test_z2_no_eternal_work(self):
+    def test_job_when_server_restarted_then_active_marked_failed(self):
         """З2 Вечная работа: после перезапуска активный Job помечается failed."""
         job = make_job()
         job.transition(JobStatus.COLLECTING)
@@ -53,7 +72,7 @@ class TestSabotage:
         assert job.status is JobStatus.FAILED
         assert job.reason == "restart"
 
-    def test_z2_recover_each_active_state(self):
+    def test_job_when_recover_from_any_active_state_then_failed(self):
         for status in ACTIVE_STATES:
             job = make_job()
             while job.status is not status:
@@ -63,7 +82,7 @@ class TestSabotage:
                 )
             assert job.recover() is True
 
-    def test_z3_cancelled_never_done(self):
+    def test_job_when_cancelled_then_terminal_forbidden(self):
         """З3 Отменённое стало готовым: finish из cancelled отклоняется."""
         job = make_job()
         job.cancel()
@@ -72,7 +91,7 @@ class TestSabotage:
                 job.transition(target)
         assert job.status is JobStatus.CANCELLED
 
-    def test_z4_failed_never_done(self):
+    def test_job_when_failed_then_done_forbidden(self):
         """З4 Два итога: из failed нельзя попасть в done."""
         job = make_job()
         job.transition(JobStatus.FAILED, reason="error")
@@ -80,7 +99,7 @@ class TestSabotage:
             job.transition(JobStatus.DONE)
         assert job.status is JobStatus.FAILED
 
-    def test_z5_no_done_without_work(self):
+    def test_job_when_skipping_analyzing_then_done_forbidden(self):
         """З5 Успех без работы: done достижим только из analyzing."""
         job = make_job()
         with pytest.raises(InvalidTransition):
@@ -90,7 +109,7 @@ class TestSabotage:
             job.transition(JobStatus.DONE)  # из collecting, минуя analyzing
         assert job.status is JobStatus.COLLECTING
 
-    def test_z6_no_rerun_of_done(self):
+    def test_job_when_done_then_rerun_forbidden_and_recover_ignored(self):
         """З6 Повтор успешного: готовый Job снова в работу не идёт."""
         job = make_job()
         job.transition(JobStatus.COLLECTING)
@@ -109,13 +128,13 @@ class TestCancelFromActiveStates:
         [JobStatus.COLLECTING, JobStatus.CANCELLED],
         [JobStatus.COLLECTING, JobStatus.ANALYZING, JobStatus.CANCELLED],
     ])
-    def test_cancel_allowed_from_active(self, path):
+    def test_cancel_when_from_active_state_then_allowed(self, path):
         job = make_job()
         for status in path:
             job.transition(status)
         assert job.status is JobStatus.CANCELLED
 
-    def test_double_cancel_rejected(self):
+    def test_cancel_when_already_cancelled_then_invalid_transition(self):
         job = make_job()
         job.cancel()
         with pytest.raises(InvalidTransition):
