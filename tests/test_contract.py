@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 from verdict.api.app import build_dispatcher, create_app
-from verdict.job import JobStatus
+from verdict.job import Job, JobStatus
 from verdict.source import seed_organizations
 from verdict.storage import InMemoryStore
 
@@ -48,9 +48,6 @@ class _MemoryApiStore(InMemoryStore):
             and (city is None or city.lower() in row["city"].lower())
         ]
         return rows[:limit]
-
-
-from verdict.job import Job  # noqa: E402
 
 
 def test_routes_match_contract():
