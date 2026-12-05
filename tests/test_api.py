@@ -339,3 +339,44 @@ class TestAttackFindings:
         count = SqlStore(factory())
         assert count.reports_count("htl_0000") == 1
         count.close()
+
+
+class TestErrorContract:
+    """5.3: единый формат и правильный статус у всех ошибок одной параметризацией."""
+
+    @pytest.mark.parametrize("method,path,kwargs,expected_status,expected_code", [
+        ("get", "/reports/rep_nosuch", {}, 404, "report_not_found"),
+        ("post", "/reports", {"json": {"organization_id": "htl_0000"}}, 400, "invalid_params"),
+        ("post", "/reports", {"json": {"organization_id": "htl_9999"},
+                              "headers": {"Idempotency-Key": "fmt-check-01"}}, 404,
+         "organization_not_found"),
+        ("get", "/organizations", {}, 400, "invalid_params"),
+    ])
+    def test_errors_when_raised_then_single_format_and_status(
+            self, client, method, path, kwargs, expected_status, expected_code):
+        api, _ = client
+        response = getattr(api, method)(path, **kwargs)
+        assert response.status_code == expected_status
+        body = response.json()
+        assert set(body) == {"code", "message", "details"}
+        assert body["code"] == expected_code
+        assert isinstance(body["message"], str) and body["message"]
+
+
+class TestIdempotencyAcrossRestart:
+    def test_replay_same_key_after_restart(self, tmp_path):
+        """Ключи в БД: рестарт сервиса не ломает идемпотентность."""
+        api, _, _ = make_env(tmp_path)
+        first = api.post(
+            "/reports", json={"organization_id": "htl_0003"},
+            headers={"Idempotency-Key": "restart-replay"},
+        )
+        assert first.status_code == 201
+
+        api2, _, _ = make_env(tmp_path)   # новый процесс
+        second = api2.post(
+            "/reports", json={"organization_id": "htl_0003"},
+            headers={"Idempotency-Key": "restart-replay"},
+        )
+        assert second.status_code == 200
+        assert second.json()["id"] == first.json()["id"]

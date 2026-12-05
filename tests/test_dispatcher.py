@@ -46,7 +46,7 @@ def make_dispatcher() -> Dispatcher:
 
 
 class TestDispatcherHappyPath:
-    def test_done_with_verdict(self):
+    def test_dispatcher_when_enough_reviews_then_done_with_verdict(self):
         job = Job(organization_id="htl_0204")
         dispatcher = make_dispatcher()
         result = dispatcher.run(job, make_reviews())
@@ -58,14 +58,14 @@ class TestDispatcherHappyPath:
             JobStatus.COLLECTING, JobStatus.ANALYZING, JobStatus.DONE,
         ]
 
-    def test_partial_with_missing_share(self):
+    def test_dispatcher_when_missing_share_then_partial(self):
         job = Job(organization_id="htl_0204")
         result = make_dispatcher().run(job, make_reviews(), missing_share=0.2)
 
         assert result.status is JobStatus.PARTIAL
         assert result.verdict["missing_share"] == 0.2
 
-    def test_insufficient_when_few_reviews(self):
+    def test_dispatcher_when_few_reviews_then_insufficient_with_count(self):
         job = Job(organization_id="htl_0204")
         result = make_dispatcher().run(job, make_reviews(MIN_REVIEWS - 1))
 
@@ -75,7 +75,7 @@ class TestDispatcherHappyPath:
 
 
 class TestDispatcherErrors:
-    def test_second_run_rejected(self):
+    def test_dispatcher_when_second_run_then_invalid_transition(self):
         """З1: повторный запуск того же Job отклоняется ядром."""
         job = Job(organization_id="htl_0204")
         dispatcher = make_dispatcher()
@@ -96,7 +96,7 @@ class TestDispatcherErrors:
         ("days_since", {"days_since": -1}),
         ("external_id", {"external_id": ""}),
     ])
-    def test_invalid_params(self, field, overrides):
+    def test_dispatcher_when_bad_field_then_invalid_params_with_field_name(self, field, overrides):
         job = Job(organization_id="htl_0204")
         reviews = make_reviews()
         # Review неизменяемый: пересобираем первый отзыв с неверным полем
@@ -106,7 +106,7 @@ class TestDispatcherErrors:
         assert exc_info.value.field == field
         assert job.status is JobStatus.CREATED  # упало до перехода, Job не тронут
 
-    def test_crashed_analyzer_fails_job(self):
+    def test_dispatcher_when_analyzer_crashes_then_job_failed_and_domain_error(self):
         class Crashed:
             name = "crashed"
 
@@ -125,7 +125,7 @@ class TestDispatcherErrors:
 
 
 class TestAnalyzers:
-    def test_service_strings_never_scored(self):
+    def test_sentiment_when_service_strings_then_skipped_and_never_scored(self):
         """Служебные строки датасета вырезаются конвейером, до скорера не доходят."""
         scored: list[str] = []
 
@@ -145,13 +145,13 @@ class TestAnalyzers:
         assert result.status is JobStatus.FAILED  # находок нет: успеха без работы не бывает
         assert result.reason == "no_findings"
 
-    def test_sentiment_stars_per_part(self):
+    def test_sentiment_when_both_parts_filled_then_finding_per_part(self):
         reviews = [Review("r1", "Super breakfast", "Dirty room", 8, 5)]
         result = SentimentAnalyzer(stub_scorer).analyze(reviews)
 
         assert [f.value["stars"] for f in result.findings] == [5, 1]
 
-    def test_suspicion_burst(self):
+    def test_suspicion_when_top_scores_burst_in_window_then_all_marked(self):
         """Сценарий 3: плотность пятёрок в окне времени помечается."""
         reviews = [
             Review(f"r{i}", "Super everything great", "", 10, 1)
@@ -161,7 +161,7 @@ class TestAnalyzers:
         assert len(result.findings) == 12
         assert all(f.value["rule"] == "burst" for f in result.findings)
 
-    def test_suspicion_short_clone(self):
+    def test_suspicion_when_short_clone_texts_then_marked(self):
         reviews = [
             Review("r1", "ok", "", 10, 10),
             Review("r2", "OK", "", 10, 12),
@@ -171,7 +171,7 @@ class TestAnalyzers:
         marked = {f.external_id for f in result.findings}
         assert marked == {"r1", "r2"}
 
-    def test_suspicion_normal_distribution_not_flagged(self):
+    def test_suspicion_when_normal_distribution_then_nothing_marked(self):
         reviews = [
             Review(f"r{i}", f"Хороший отзыв номер {i} с деталями", "шумно", 6, i * 20)
             for i in range(25)
@@ -179,7 +179,7 @@ class TestAnalyzers:
         result = SuspicionAnalyzer().analyze(reviews)
         assert result.findings == ()
 
-    def test_verdict_two_ratings(self):
+    def test_composer_when_suspicious_exist_then_two_ratings_differ(self):
         from verdict.composer import VerdictComposer
         from verdict.analyzer import AnalyzerResult, Finding
 
@@ -276,7 +276,7 @@ class TestReviewFixes:
 class TestAttackFindings:
     """Находки атакующего прогона ИИ (пункт 5.6): повторы, гонки, границы."""
 
-    def test_duplicate_external_id_rejected(self):
+    def test_dispatcher_when_duplicate_external_id_then_invalid_params(self):
         from verdict.analyzer import Review as R
 
         reviews = make_reviews()
@@ -287,7 +287,7 @@ class TestAttackFindings:
         assert exc_info.value.field == "external_id"
         assert job.status is JobStatus.CREATED
 
-    def test_partial_verdict_has_skipped_count(self):
+    def test_dispatcher_when_partial_then_verdict_has_skipped_count(self):
         job = Job(organization_id="htl_0204")
         result = make_dispatcher().run(job, make_reviews(), missing_share=0.2)
         assert result.status is JobStatus.PARTIAL
