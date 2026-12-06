@@ -292,3 +292,22 @@ class TestAttackFindings:
         result = make_dispatcher().run(job, make_reviews(), missing_share=0.2)
         assert result.status is JobStatus.PARTIAL
         assert result.verdict["skipped_count"] == 0
+
+class TestServiceStringVariants:
+    """Служебные строки датасета не должны доходить до скорера ни в каком написании."""
+
+    @pytest.mark.parametrize("service_string", [
+        "No Negative", "NO POSITIVE", " n/a ", "Nothing", "no negative",
+    ])
+    def test_dispatcher_when_one_service_string_review_then_skipped(self, service_string):
+        reviews = make_reviews()
+        broken = Review(
+            **{**vars(reviews[0]),
+               "positive_part": service_string,
+               "negative_part": service_string},
+        )
+        job = Job(organization_id="htl_0204")
+        result = make_dispatcher().run(job, [broken] + reviews[1:])
+
+        assert result.status is JobStatus.DONE
+        assert result.verdict["skipped_count"] == 1
