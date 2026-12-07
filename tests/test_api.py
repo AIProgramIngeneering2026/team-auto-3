@@ -380,3 +380,22 @@ class TestIdempotencyAcrossRestart:
         )
         assert second.status_code == 200
         assert second.json()["id"] == first.json()["id"]
+
+class TestSuspiciousPath:
+    def test_report_when_inflated_reviews_present_then_two_ratings_differ(self, client):
+        api, _ = client
+        report = api.post(
+            "/reports", json={"organization_id": "htl_0000"},
+            headers={"Idempotency-Key": "inflated-key-1"},
+        ).json()
+        fetched = api.get(f"/reports/{report['id']}").json()
+        verdict = fetched["verdict"]
+        assert verdict["suspicious_count"] >= 16
+        assert verdict["rating_excluding_suspicious"] != verdict["rating_total"]
+
+    def test_source_when_inflated_disabled_then_no_suspicious(self):
+        from verdict.source import reviews_for
+        from verdict.analyzers.suspicion import SuspicionAnalyzer
+
+        reviews = reviews_for("htl_0000", include_inflated=False)
+        assert SuspicionAnalyzer().analyze(reviews).findings == ()
