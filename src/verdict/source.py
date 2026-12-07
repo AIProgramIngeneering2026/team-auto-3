@@ -79,7 +79,12 @@ def _inflated_reviews(organization_id: str, start_index: int) -> list[Review]:
             days_since=i % 7,
         ))
 
-    # short_clone: одинаковый короткий текст (<= 40 символов)
+    # short_clone: одинаковый короткий текст (<= 40 символов).
+    # author_score=8 намеренно ниже порога burst (>= 9): клоны — тоже
+    # накрутка, но помечаются правилом short_clone, а не burst, чтобы
+    # каждая группа накрученных отзывов изолированно проверяла своё
+    # правило. Если поднять до 10 — клоны попадут ещё и в burst, и тест
+    # на short_clone станет неоднозначным.
     for i in range(_INFLATED_CLONE_COUNT):
         reviews.append(Review(
             external_id=f"{organization_id}_clone_{i}",
