@@ -13,14 +13,11 @@
 from __future__ import annotations
 
 from ..analyzer import AnalyzerResult, Finding, Review
+from ..errors import InvalidParams
 
 DEFAULT_WINDOW_DAYS = 7
 DEFAULT_BURST_THRESHOLD = 10
 SHORT_TEXT_LIMIT = 40
-
-# Оставлены для обратной совместимости: новые места используют конструктор.
-WINDOW_DAYS = DEFAULT_WINDOW_DAYS
-BURST_THRESHOLD = DEFAULT_BURST_THRESHOLD
 
 
 class SuspicionAnalyzer:
@@ -32,9 +29,9 @@ class SuspicionAnalyzer:
         burst_threshold: int = DEFAULT_BURST_THRESHOLD,
     ) -> None:
         if window_days < 1:
-            raise ValueError("window_days must be >= 1")
+            raise InvalidParams("must be >= 1", field="window_days")
         if burst_threshold < 1:
-            raise ValueError("burst_threshold must be >= 1")
+            raise InvalidParams("must be >= 1", field="burst_threshold")
         self._window_days = window_days
         self._burst_threshold = burst_threshold
 
@@ -59,7 +56,6 @@ class SuspicionAnalyzer:
             if r.author_score >= 9:
                 top_by_day.setdefault(r.days_since, []).append(r.external_id)
 
-        # скользящее окно по дням давности
         for day in sorted(top_by_day):
             window_ids = [
                 ext_id for d in range(day, day + self._window_days)
