@@ -84,6 +84,24 @@ CI гоняет то же самое на каждый PR (.github/workflows/ci.
 
 Контракт API: docs/api/openapi.yaml.
 
+## Внешний источник отзывов
+
+Адаптер `src/verdict/integrations/client.py` ходит в HTTP-сервис источника
+(контракт операции описан в его докстринге). Адрес задаётся переменной
+окружения `VERDICT_SOURCE_URL`; без неё используется встроенный источник
+без сети. Сервис-источник запускается так:
+
+    python -m uvicorn verdict.source_service:create_source_app --factory --port 8098
+
+Режимы отказа для демонстрации деградации: переменная окружения
+`VERDICT_SOURCE_MODE` = ok | timeout | server_error | garbage | bad_header |
+bad_content.
+
+Тесты внешней интеграции (адаптер, fake на httpx.MockTransport, контракт
+настоящего сервиса, деградация и отказ через API) входят в общий прогон:
+
+    python -m pytest
+
 ## Документы
 
 - Сценарии и жизненный цикл отчёта: [docs/requirements.md](docs/requirements.md)
