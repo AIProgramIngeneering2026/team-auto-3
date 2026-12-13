@@ -20,6 +20,7 @@ from ..db.repo import SqlStore, body_hash
 from ..dispatcher import Dispatcher
 from ..db.repo import ConcurrentUpdate
 from ..errors import DomainError, InvalidParams
+from ..integrations.client import SourceUnavailable
 from ..job import Job, JobStatus
 from ..registry import AnalyzerRegistry
 from ..source import reviews_for
@@ -28,6 +29,21 @@ from .errors import install_error_handlers
 logger = logging.getLogger(__name__)
 
 StoreFactory = Callable[[], SqlStore]
+
+
+class ReviewsSource:
+    """Протокол источника отзывов: встроенный или HTTP-адаптер."""
+
+    def get_reviews(self, organization_id: str) -> tuple[list, float]:
+        """Отзывы и доля потерянных страниц, от 0 до 1."""
+        ...
+
+
+class BuiltInSource:
+    """Встроенный источник: без сети, доля потерь всегда ноль."""
+
+    def get_reviews(self, organization_id: str) -> tuple[list, float]:
+        return reviews_for(organization_id), 0.0
 
 
 def stub_scorer(text: str) -> int:
@@ -70,11 +86,13 @@ def serialize(job: Job) -> ReportOut:
     )
 
 
-def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None) -> FastAPI:
+def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None,
+               source: ReviewsSource | None = None) -> FastAPI:
     # префикс /api/v1 добавляется на прокси или через root_path при деплое
     app = FastAPI(title="Вердикт, сервис разбора отзывов")
     install_error_handlers(app)
     dispatcher = dispatcher or build_dispatcher()
+    source = source or BuiltInSource()
 
     _recover_on_startup(store_factory())
 
@@ -112,7 +130,7 @@ def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None
             response.status_code = 200  # повтор ключа: прежний отчёт без нового Job
             return serialize(store.get(report_id))
 
-        background.add_task(_run_report, store_factory, dispatcher, job.id)
+        background.add_task(_run_report, store_factory, dispatcher, job.id, source)
         return serialize(job)  # 201, статус created; дальше клиент опрашивает GET
 
     @app.get("/reports/{report_id}", response_model=ReportOut)
@@ -155,9 +173,11 @@ def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None
     return app
 
 
-def _run_report(store_factory: StoreFactory, dispatcher: Dispatcher, report_id: str) -> None:
-    """Фоновое выполнение отчёта. Любое падение сохраняет Job в failed,
-    включая не-доменные исключения источника (готовность к p6)."""
+def _run_report(store_factory: StoreFactory, dispatcher: Dispatcher, report_id: str,
+                source: ReviewsSource | None = None) -> None:
+    """Фоновое выполнение отчёта. Любое падение сохраняет Job в failed;
+    полный отказ источника завершает отчёт с reason=source_unavailable."""
+    source = source or BuiltInSource()
     store = store_factory()
     try:
         job = store.get(report_id)
@@ -165,7 +185,12 @@ def _run_report(store_factory: StoreFactory, dispatcher: Dispatcher, report_id: 
             return
         prior_status = job.status
         try:
-            dispatcher.run(job, reviews_for(job.organization_id))
+            reviews, missing_share = source.get_reviews(job.organization_id)
+            dispatcher.run(job, reviews, missing_share=missing_share)
+        except SourceUnavailable:
+            logger.warning("отчёт %s: источник недоступен", report_id)
+            if not job.finished:
+                job.transition(JobStatus.FAILED, reason="source_unavailable")
         except DomainError:
             logger.exception("отчёт %s упал при анализе", report_id)
         except Exception:
@@ -193,7 +218,15 @@ def create_default_app() -> FastAPI:
     engine = make_engine(url)
     factory = sessionmaker(engine, expire_on_commit=False)
 
-    return create_app(lambda: SqlStore(factory()))
+    source: ReviewsSource
+    source_url = os.environ.get("VERDICT_SOURCE_URL")
+    if source_url:
+        from ..integrations.client import ReviewSourceClient
+        source = ReviewSourceClient(source_url)
+    else:
+        source = BuiltInSource()
+
+    return create_app(lambda: SqlStore(factory()), source=source)
 
 
 def _recover_on_startup(store: SqlStore) -> None:
