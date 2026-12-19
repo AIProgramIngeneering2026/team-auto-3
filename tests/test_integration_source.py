@@ -67,6 +67,8 @@ class FakeReviewsSource:
             return httpx.Response(200, content=b"not-json{", headers=GOOD_HEADER)
         if action == "bad_header":
             return httpx.Response(200, json=body)  # обязательного заголовка нет
+        if action == "wrong_page":
+            body["page"] = 1
         if action == "bad_content":
             broken = dict(body)
             broken["reviews"] = [dict(good_review(page * 100), author_score="высокая")]
@@ -141,13 +143,19 @@ class TestTimeout:
 
     def test_client_when_budget_exhausted_then_no_more_attempts(self):
         fake = FakeReviewsSource(script={1: ["timeout"] * 10})
-        clock = iter([0.0, 100.0, 100.0, 100.0, 100.0])
-        client = fake.client(clock=lambda: next(clock))
+        now = [0.0]
 
-        _, missing = client.get_reviews("htl_0000")
+        def handler(request):
+            now[0] += 5.0
+            return fake.handler(request)
 
-        assert fake.attempts[1] == 1       # бюджет всей операции исчерпан
-        assert missing == pytest.approx(1 / 3, abs=0.01)
+        client = fake.client(
+            clock=lambda: now[0], transport=httpx.MockTransport(handler),
+            total_budget=5.0,
+        )
+        with pytest.raises(SourceUnavailable):
+            client.get_reviews("htl_0000")
+        assert fake.attempts == {1: 1}  # ни повторов, ни следующих страниц
 
     def test_client_when_all_pages_hang_then_source_unavailable(self):
         fake = FakeReviewsSource(script={p: ["timeout"] * 10 for p in range(1, 6)})
@@ -267,3 +275,76 @@ class TestApiWithExternalSource:
             fetched = api.get(f"/reports/{report['id']}")
         assert fetched.json()["status"] == "partial"
         assert fetched.json()["verdict"]["missing_share"] == 0.34
+
+
+class TestP6Regression:
+    def test_budget_is_shared_by_all_pages(self):
+        fake = FakeReviewsSource()
+        now = [0.0]
+        timeouts = []
+
+        def handler(request):
+            timeout = request.extensions["timeout"]["read"]
+            timeouts.append(timeout)
+            if timeout < 1.4:
+                now[0] += timeout
+                # MockTransport сам не применяет таймауты — моделируем их.
+                fake.attempts[3] = fake.attempts.get(3, 0) + 1
+                raise httpx.ReadTimeout("slow response", request=request)
+            now[0] += 1.4
+            return fake.handler(request)
+
+        client = fake.client(
+            transport=httpx.MockTransport(handler), clock=lambda: now[0],
+            total_budget=3.0, timeout=1.5,
+        )
+        reviews, missing = client.get_reviews("htl_0000")
+        assert now[0] == pytest.approx(3.0)
+        assert timeouts == pytest.approx([1.5, 1.5, 0.2])
+        assert len(reviews) == 40
+        assert missing == pytest.approx(1 / 3, abs=0.01)
+        assert fake.attempts == {1: 1, 2: 1, 3: 1}
+
+    def test_no_retry_if_pause_does_not_fit(self):
+        fake = FakeReviewsSource(script={2: ["500", "ok"]})
+        now = [0.0]
+        sleeps = []
+
+        def handler(request):
+            now[0] += 0.4 if int(request.url.params["page"]) == 1 else 0.5
+            return fake.handler(request)
+
+        def sleep(delay):
+            sleeps.append(delay)
+            now[0] += delay
+
+        client = fake.client(
+            transport=httpx.MockTransport(handler), clock=lambda: now[0],
+            sleep=sleep, total_budget=1.0,
+        )
+        reviews, missing = client.get_reviews("htl_0000")
+        assert sleeps == []
+        # Третья страница может быть запрошена только с остатком бюджета;
+        # fake здесь игнорирует таймаут, поэтому поздний ответ должен отброситься.
+        assert fake.attempts[2] == 1
+        assert len(reviews) == 20
+        assert missing == pytest.approx(2 / 3, abs=0.01)
+
+    def test_wrong_page_is_not_accepted(self):
+        fake = FakeReviewsSource(script={2: ["wrong_page"]})
+        reviews, missing = fake.client().get_reviews("htl_0000")
+        assert len(reviews) == 40
+        assert missing == pytest.approx(1 / 3, abs=0.01)
+        assert fake.attempts[2] == 1
+
+    def test_connection_error_counts_as_lost_pages(self):
+        def handler(request):
+            raise httpx.ConnectError("source down", request=request)
+
+        client = ReviewSourceClient(
+            "http://fake.local", transport=httpx.MockTransport(handler),
+            sleep=lambda _: None,
+        )
+        with pytest.raises(SourceUnavailable):
+            client.get_reviews("htl_0000")
+        assert client.last_attempts == {1: 3, 2: 3, 3: 3}

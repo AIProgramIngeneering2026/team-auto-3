@@ -5,7 +5,7 @@
   {"page": N, "total_pages": T, "reviews": [Review, ...]}; Review несёт
   external_id, positive_part, negative_part, author_score (int 1..10),
   days_since (int >= 0)
-- таймаут, 5xx и 429: страница потерянная после ограниченных повторов
+- таймаут, сетевой сбой, перечисленные 5xx и 429: страница потерянная после ограниченных повторов
 - остальные 4xx: клиентская ошибка, повтора нет
 - нарушение заголовка или структуры тела: страница потерянная сразу,
   повтор не поможет
@@ -57,9 +57,9 @@ def parse_page(payload: bytes) -> SourcePage:
     if not isinstance(data, dict):
         raise ValueError("тело не объект")
     page, total, reviews = data.get("page"), data.get("total_pages"), data.get("reviews")
-    if not isinstance(page, int) or page < 1:
+    if type(page) is not int or page < 1:
         raise ValueError("page неверен")
-    if not isinstance(total, int) or total < 1:
+    if type(total) is not int or total < 1:
         raise ValueError("total_pages неверен")
     if not isinstance(reviews, list):
         raise ValueError("reviews не список")
@@ -93,7 +93,10 @@ def parse_page(payload: bytes) -> SourcePage:
 
 
 class ReviewSourceClient:
-    """HTTP-клиент источника с таймаутом, бюджетом и повторами.
+    """HTTP-клиент с единым бюджетом всей пагинации и ограниченными повторами.
+
+    Синхронный httpx ограничивает отдельные фазы I/O, а не гарантирует
+    жёсткий wall-clock дедлайн; запоздалый результат не принимается.
 
     transport и sleep/clock внедряются для тестов: fake источника
     живёт на httpx.MockTransport, детерминирован и не ходит в сеть.
@@ -111,6 +114,9 @@ class ReviewSourceClient:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._client = httpx.Client(base_url=base_url, timeout=timeout, transport=transport)
+        if timeout <= 0 or total_budget <= 0:
+            raise ValueError("timeout and total_budget must be positive")
+        self._timeout = timeout
         self._max_retries = max(1, max_retries)
         self._total_budget = total_budget
         self._sleep = sleep
@@ -126,58 +132,74 @@ class ReviewSourceClient:
         дальше: любая успешная страница раскрывает границу. Потолок
         MAX_PROBE_PAGES страхует от источника, который теряет всё.
         """
+        deadline = self._clock() + self._total_budget
+        self.last_attempts.clear()
         collected: list[list[Review]] = []
-        lost = 0
         total_pages: int | None = None
         page_no = 1
         while page_no <= (total_pages or self.MAX_PROBE_PAGES):
-            page = self._fetch_page(organization_id, page_no)
-            if page is None:
-                lost += 1
-                if not collected and lost >= 3:
-                    # три запроса подряд без единой успешной страницы:
-                    # источник лежит целиком, опрос дальше бессмыслен
-                    raise SourceUnavailable(
-                        f"источник недоступен: {lost} страниц {organization_id} "
-                        "подряд не получены")
-            else:
-                total_pages = page.total_pages if total_pages is None \
-                    else max(total_pages, page.total_pages)
-                collected.append(page.reviews)
+            if self._clock() >= deadline:
+                break
+            page = self._fetch_page(organization_id, page_no, deadline)
+            if page is not None:
+                # Несогласованный total_pages также означает потерю страницы.
+                if total_pages is None:
+                    total_pages = page.total_pages
+                if page.total_pages == total_pages:
+                    collected.append(page.reviews)
+            if not collected and page_no >= 3:
+                raise SourceUnavailable("источник недоступен: первые три страницы не получены")
             page_no += 1
 
         if not collected or total_pages is None:
-            raise SourceUnavailable(
-                f"источник недоступен: ни одна страница {organization_id} не получена")
-        missing = lost / (len(collected) + lost)
+            raise SourceUnavailable("источник недоступен: ни одна страница не получена")
+        # Учитываем и страницы, которые не успели даже запросить.
+        missing = (total_pages - len(collected)) / total_pages
         reviews = [review for chunk in collected for review in chunk]
-        return reviews, round(missing, 2)
+        # Округление не должно превращать неполный результат в полный (или 100% потерь).
+        if missing > 0:
+            missing = max(0.01, min(0.99, round(missing, 2)))
+        return reviews, missing
 
     def close(self) -> None:
         self._client.close()
 
-    def _fetch_page(self, organization_id: str, page: int) -> SourcePage | None:
-        started = self._clock()
+    def _fetch_page(self, organization_id: str, page: int,
+                    deadline: float) -> SourcePage | None:
         attempts = 0
-        while True:
+        while attempts < self._max_retries:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return None
             attempts += 1
             self.last_attempts[page] = attempts
             try:
                 response = self._client.get(
-                    f"/organizations/{organization_id}/reviews", params={"page": page})
-            except httpx.TimeoutException:
+                    f"/organizations/{organization_id}/reviews",
+                    params={"page": page}, timeout=min(self._timeout, remaining),
+                )
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
                 retryable = True
             else:
-                if response.status_code == 200 \
-                        and response.headers.get(REQUIRED_HEADER) == REQUIRED_HEADER_VALUE:
+                if self._clock() >= deadline:
+                    return None
+                if response.status_code == 200 and (
+                    response.headers.get(REQUIRED_HEADER) == REQUIRED_HEADER_VALUE
+                ):
                     try:
-                        return parse_page(response.content)
+                        parsed = parse_page(response.content)
                     except ValueError:
-                        return None  # контракт содержимого нарушен: повтор не поможет
+                        return None
+                    if parsed.number != page or parsed.number > parsed.total_pages:
+                        return None
+                    if self._clock() >= deadline:
+                        return None
+                    return parsed
                 retryable = response.status_code in RETRYABLE_STATUS
 
-            within_budget = self._clock() - started < self._total_budget
-            if retryable and attempts < self._max_retries and within_budget:
-                self._sleep(0.2 * attempts)
-                continue
-            return None
+            delay = 0.2 * attempts
+            if (not retryable or attempts >= self._max_retries
+                    or delay >= deadline - self._clock()):
+                return None
+            self._sleep(delay)
+        return None
