@@ -5,12 +5,45 @@ info:
   description: >
     Отчёт по организации: собирает отзывы из внешнего источника, прогоняет через
     анализаторы и возвращает вердикт. Все ошибки в одном формате
-    {code, message, details}.
+    {code, message, details}. Сервер назначает каждой HTTP-операции отдельный
+    X-Correlation-ID и возвращает его в заголовке ответа.
 
 servers:
   - url: http://localhost:8080/api/v1
 
 paths:
+  /health/live:
+    get:
+      summary: Проверка работоспособности процесса
+      responses:
+        "200":
+          description: Процесс отвечает независимо от БД.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: alive }
+  /health/ready:
+    get:
+      summary: Проверка готовности принять работу
+      responses:
+        "200":
+          description: Обязательная БД доступна.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: ready }
+        "503":
+          description: БД недоступна или схема не готова.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: not_ready }
   /organizations:
     get:
       summary: Поиск организаций

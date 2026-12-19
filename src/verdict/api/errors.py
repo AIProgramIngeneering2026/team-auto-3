@@ -7,15 +7,11 @@ internal_error без деталей.
 """
 from __future__ import annotations
 
-import logging
-
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from ..errors import DomainError
-
-logger = logging.getLogger(__name__)
 
 STATUS_BY_CODE = {
     "invalid_params": 400,
@@ -70,5 +66,5 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unknown_error(_request: Request, exc: Exception):
-        logger.exception("необработанная ошибка: %s", exc)
+        # Не пишем необработанные исключения: они могут содержать секреты.
         return error_response("internal_error", "внутренняя ошибка сервиса")

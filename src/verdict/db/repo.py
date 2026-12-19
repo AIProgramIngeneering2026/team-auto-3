@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
@@ -21,8 +21,10 @@ ACTIVE_STATUSES = ("created", "collecting", "analyzing")
 
 
 def make_engine(url: str):
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    return create_engine(url, future=True, connect_args=connect_args)
+    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else (
+        {"connect_timeout": 2} if url.startswith("postgresql") else {}
+    )
+    return create_engine(url, future=True, connect_args=connect_args, pool_pre_ping=True)
 
 
 def body_hash(organization_id: str) -> str:
@@ -60,6 +62,12 @@ class SqlStore:
     def close(self) -> None:
         self._session.close()
 
+    def check_ready(self) -> None:
+        """Реальный запрос к БД и доступность обязательной таблицы."""
+        with self._session.begin():
+            self._session.execute(text("SELECT 1"))
+            self._session.execute(select(Report.id).limit(1))
+
     def save(self, job: Job, expected_status: JobStatus | None = None) -> None:
         try:
             with self._session.begin():
@@ -71,6 +79,7 @@ class SqlStore:
                     raise ConcurrentUpdate(
                         f"отчёт {job.id} изменился, ожидался статус {expected_status.value}")
                 job_to_row(job, row)
+                self._session.flush()  # родитель до внешних ключей в PostgreSQL
                 self._session.query(ReportTransition).filter(
                     ReportTransition.report_id == job.id).delete()
                 for transition in job.history:
@@ -115,6 +124,7 @@ class SqlStore:
                 row = Report(id=job.id, organization_id=job.organization_id)
                 job_to_row(job, row)
                 self._session.add(row)
+                self._session.flush()  # Report существует до IdempotencyKey
                 for transition in job.history:
                     self._session.add(ReportTransition(
                         report_id=job.id, at=transition.at,
@@ -129,7 +139,9 @@ class SqlStore:
             self._session.rollback()
             with self._session.begin():
                 row = self._session.get(IdempotencyKey, key)
-                return (row.report_id, row.body_hash) if row else None
+                if row is not None:
+                    return row.report_id, row.body_hash
+                raise  # не маскируем другую ошибку целостности
 
     def key_info(self, key: str) -> tuple[str, str] | None:
         with self._session.begin():
