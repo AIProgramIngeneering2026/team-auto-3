@@ -351,6 +351,7 @@ class TestErrorContract:
                               "headers": {"Idempotency-Key": "fmt-check-01"}}, 404,
          "organization_not_found"),
         ("get", "/organizations", {}, 400, "invalid_params"),
+        ("post", "/reports/rep_abc/cancel", {}, 404, "report_not_found"),
     ])
     def test_errors_when_raised_then_single_format_and_status(
             self, client, method, path, kwargs, expected_status, expected_code):
@@ -380,3 +381,19 @@ class TestIdempotencyAcrossRestart:
         )
         assert second.status_code == 200
         assert second.json()["id"] == first.json()["id"]
+
+
+class TestOrganizationSearch:
+    """Поиск по одному имени без города и минимальный лимит."""
+
+    def test_find_organizations_when_name_only_then_matches(self, client):
+        api, _ = client
+        response = api.get("/organizations", params={"name": "Riverside"})
+        assert response.status_code == 200
+        assert [row["id"] for row in response.json()] == ["htl_0001"]
+
+    def test_find_organizations_when_limit_one_then_single_row(self, client):
+        api, _ = client
+        response = api.get("/organizations", params={"city": "Milan", "limit": 1})
+        assert response.json() == [{"id": "htl_0002", "name": "Grand Central",
+                                     "city": "Milan"}]
