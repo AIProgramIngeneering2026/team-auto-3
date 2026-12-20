@@ -1,0 +1,47 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: verdict
+      POSTGRES_USER: verdict
+      POSTGRES_PASSWORD: ${VERDICT_DB_PASSWORD:-verdict-local-demo}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U verdict -d verdict"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  source:
+    build: .
+    environment:
+      VERDICT_SOURCE_MODE: ${VERDICT_SOURCE_MODE:-ok}
+    command: ["python", "-m", "uvicorn", "verdict.source_service:create_source_app", "--factory", "--host", "0.0.0.0", "--port", "8098", "--no-access-log"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8098/organizations', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    environment:
+      VERDICT_DB: postgresql+psycopg://verdict:${VERDICT_DB_PASSWORD:-verdict-local-demo}@db:5432/verdict
+      VERDICT_SOURCE_URL: http://source:8098
+    depends_on:
+      db:
+        condition: service_healthy
+      source:
+        condition: service_healthy
+    command: ["sh", "-c", "python -m alembic upgrade head && exec python -m uvicorn verdict.api.app:create_default_app --factory --host 0.0.0.0 --port 8080 --no-access-log"]
+    ports:
+      - "127.0.0.1:${VERDICT_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=3).close()"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+
+volumes:
+  pgdata:

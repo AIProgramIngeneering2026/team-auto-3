@@ -20,3 +20,18 @@ jobs:
         run: pip install -e . --group dev
       - name: Тесты с покрытием, порог 80%
         run: python -m pytest --cov=verdict --cov-fail-under=80 --cov-report=term-missing
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Запуск из чистого клона
+        run: docker compose up --build -d --wait
+      - name: Readiness, liveness и миграция SQLite в PostgreSQL
+        run: python scripts/p7_demo.py
+      - name: Диагностика
+        if: always()
+        run: docker compose logs --no-color app
+      - name: Остановка тестового окружения
+        if: always()
+        run: docker compose down -v

@@ -9,6 +9,7 @@ dependencies = [
     "alembic>=1.13",
     "httpx>=0.27",
     "uvicorn>=0.30",
+    "psycopg[binary]>=3.2",
 ]
 
 [dependency-groups]
@@ -27,5 +28,5 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["verdict", "verdict.api", "verdict.db", "verdict.analyzers"]
+packages = ["verdict", "verdict.api", "verdict.db", "verdict.analyzers", "verdict.integrations"]
 package-dir = {"" = "src"}
