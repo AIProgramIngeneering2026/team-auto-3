@@ -179,6 +179,16 @@ class TestAnalyzers:
         result = SuspicionAnalyzer().analyze(reviews)
         assert result.findings == ()
 
+    def test_suspicion_when_custom_thresholds_then_marked(self):
+        reviews = [
+            Review(f"r{i}", f"Отличный отдых номер {i} с деталями", "", 10, 1)
+            for i in range(3)
+        ]
+        default = SuspicionAnalyzer()
+        custom = SuspicionAnalyzer(burst_threshold=3)
+        assert default.analyze(reviews).findings == ()
+        assert len(custom.analyze(reviews).findings) == 3
+    
     def test_composer_when_suspicious_exist_then_two_ratings_differ(self):
         from verdict.composer import VerdictComposer
         from verdict.analyzer import AnalyzerResult, Finding

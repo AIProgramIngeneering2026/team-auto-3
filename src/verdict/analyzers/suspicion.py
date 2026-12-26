@@ -6,18 +6,34 @@
 - burst: аномальная плотность максимальных оценок в коротком окне времени;
 - одинаковые сверхкороткие тексты;
 - точные дубли полных текстов.
+
+Пороги вынесены в конструктор: у маленьких отелей свои нормы,
+дефолты — из требований (окно 7 дней, порог 10 отзывов).
 """
 from __future__ import annotations
 
 from ..analyzer import AnalyzerResult, Finding, Review
+from ..errors import InvalidParams
 
-WINDOW_DAYS = 7
-BURST_THRESHOLD = 10
+DEFAULT_WINDOW_DAYS = 7
+DEFAULT_BURST_THRESHOLD = 10
 SHORT_TEXT_LIMIT = 40
 
 
 class SuspicionAnalyzer:
     name = "suspicion"
+
+    def __init__(
+        self,
+        window_days: int = DEFAULT_WINDOW_DAYS,
+        burst_threshold: int = DEFAULT_BURST_THRESHOLD,
+    ) -> None:
+        if window_days < 1:
+            raise InvalidParams("must be >= 1", field="window_days")
+        if burst_threshold < 1:
+            raise InvalidParams("must be >= 1", field="burst_threshold")
+        self._window_days = window_days
+        self._burst_threshold = burst_threshold
 
     def analyze(self, reviews: list[Review]) -> AnalyzerResult:
         if len(reviews) < 3:
@@ -40,13 +56,12 @@ class SuspicionAnalyzer:
             if r.author_score >= 9:
                 top_by_day.setdefault(r.days_since, []).append(r.external_id)
 
-        # скользящее окно по дням давности
         for day in sorted(top_by_day):
             window_ids = [
-                ext_id for d in range(day, day + WINDOW_DAYS)
+                ext_id for d in range(day, day + self._window_days)
                 for ext_id in top_by_day.get(d, [])
             ]
-            if len(window_ids) >= BURST_THRESHOLD:
+            if len(window_ids) >= self._burst_threshold:
                 for ext_id in window_ids:
                     out.setdefault(ext_id, "burst")
 
