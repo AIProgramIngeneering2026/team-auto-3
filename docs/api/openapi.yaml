@@ -130,6 +130,88 @@ paths:
                       trend: "worsening"
         "404": { $ref: "#/components/responses/ReportNotFound" }
 
+  /reports/{report_id}/advice:
+    post:
+      summary: Запросить анализ завершённого отчёта у агента
+      description: >
+        Анализ доступен только для завершённого Job (done, partial,
+        insufficient, failed). Для одной попытки хранится одно
+        предложение: повторный запрос возвращает сохранённое без
+        вызова агента. Ответ агента проверяется по закрытой схеме.
+      parameters:
+        - $ref: "#/components/parameters/ReportId"
+      responses:
+        "201":
+          description: Предложение создано.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Advice" }
+        "200":
+          description: "Предложение уже было - возвращено сохранённое."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Advice" }
+        "404": { $ref: "#/components/responses/ReportNotFound" }
+        "409":
+          description: >
+            job_not_finished (отчёт ещё выполняется) либо advice_conflict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    get:
+      summary: Прочитать предложение и решение оператора
+      parameters:
+        - $ref: "#/components/parameters/ReportId"
+      responses:
+        "200":
+          description: Предложение и решение, если оно есть.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Advice" }
+        "404": { $ref: "#/components/responses/ReportNotFound" }
+        "409":
+          description: advice_not_found (анализ ещё не запрашивали).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /reports/{report_id}/advice/decision:
+    post:
+      summary: Решение оператора по предложению
+      description: >
+        Первое решение окончательно. Повтор с тем же выбором и
+        комментарием возвращает прежние данные; смена выбора или
+        комментария - конфликт. Комментарий обязателен и непуст.
+      parameters:
+        - $ref: "#/components/parameters/ReportId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [choice, comment]
+              properties:
+                choice:
+                  type: string
+                  enum: [accept, reject]
+                comment:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Решение сохранено или повтор того же решения.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Advice" }
+        "409":
+          description: >
+            advice_not_found (предложения нет) либо advice_conflict
+            (решение уже зафиксировано с другим выбором или комментарием).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /reports/{report_id}/cancel:
     post:
       summary: Отменить отчёт
@@ -265,6 +347,30 @@ components:
       required: [organization_id]
       properties:
         organization_id: { type: string }
+
+    Advice:
+      type: object
+      required: [report_id, action, reason, evidence, confidence, status]
+      properties:
+        report_id: { type: string, examples: ["rep_17904993db"] }
+        action:
+          type: string
+          enum: [review_suspicious, rerun_after_source_ok,
+                 collect_more_reviews, inspect_logs, accept_verdict]
+        reason: { type: string }
+        evidence:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [field, value]
+            properties:
+              field: { type: string }
+              value: {}
+        confidence: { type: number, format: float, minimum: 0, maximum: 1 }
+        status: { type: string, enum: [pending, accepted, rejected] }
+        decision_comment: { type: string, nullable: true }
+        decided_at: { type: string, nullable: true }
 
     Report:
       type: object

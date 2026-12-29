@@ -15,7 +15,8 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from ..errors import DomainError
 from ..job import Job, JobStatus, Transition
-from .models import Base, IdempotencyKey, Organization, Report, ReportTransition
+from .models import (Advice as AdviceRecord, Base, IdempotencyKey,
+                     Organization, Report, ReportTransition)
 
 ACTIVE_STATUSES = ("created", "collecting", "analyzing")
 
@@ -171,6 +172,42 @@ class SqlStore:
                 .where(Report.organization_id == organization_id)
             )
             return int(value or 0)
+
+    def get_advice(self, report_id: str) -> AdviceRecord | None:
+        with self._session.begin():
+            return self._session.get(AdviceRecord, report_id)
+
+    def save_advice(self, report_id: str, advice: dict) -> AdviceRecord:
+        """Атомарно: INSERT с PK report_id. Проигравший в гонке перечитает."""
+        from datetime import datetime, timezone as tz
+        from sqlalchemy.exc import IntegrityError
+        try:
+            with self._session.begin():
+                rec = AdviceRecord(
+                    report_id=report_id, action=advice["action"],
+                    reason=advice["reason"], evidence=advice["evidence"],
+                    confidence=advice["confidence"], status="pending",
+                    created_at=datetime.now(tz.utc))
+                self._session.add(rec)
+            return rec
+        except IntegrityError:
+            self._session.rollback()
+            with self._session.begin():
+                return self._session.get(AdviceRecord, report_id)
+
+    def save_decision(self, report_id: str, choice: str, comment: str) -> AdviceRecord:
+        """Первое решение окончательно: транзакция с проверкой статуса."""
+        from datetime import datetime, timezone as tz
+        with self._session.begin():
+            rec = self._session.get(AdviceRecord, report_id)
+            if rec is None:
+                raise ConcurrentUpdate(f"advice {report_id} исчез")
+            if rec.status != "pending":
+                raise ConcurrentUpdate(f"решение {report_id} уже зафиксировано")
+            rec.status = "accepted" if choice == "accept" else "rejected"
+            rec.decision_comment = comment
+            rec.decided_at = datetime.now(tz.utc)
+            return rec
 
     def organization_exists(self, organization_id: str) -> bool:
         with self._session.begin():
