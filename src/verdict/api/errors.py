@@ -22,6 +22,11 @@ STATUS_BY_CODE = {
     "idempotency_conflict": 409,
     "concurrent_update": 409,
     "too_few_reviews": 409,
+    "job_not_finished": 409,
+    "advice_not_found": 409,
+    "advice_conflict": 409,
+    "invalid_advice": 502,
+    "agent_timeout": 504,
     "source_unavailable": 503,
     "internal_error": 500,
 }

@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
 from ..analyzers.sentiment import SentimentAnalyzer
@@ -21,6 +21,8 @@ from ..analyzers.suspicion import SuspicionAnalyzer
 from ..db.repo import SqlStore, body_hash
 from ..dispatcher import Dispatcher
 from ..db.repo import ConcurrentUpdate
+from ..advice import AgentTimedOut, AdviceAgent, InvalidAdvice, build_context, validate_advice
+from ..db.models import Advice as AdviceRecord
 from ..errors import DomainError, InvalidParams
 from ..integrations.client import SourceUnavailable
 from ..job import Job, JobStatus
@@ -69,6 +71,40 @@ class CreateReport(BaseModel):
     organization_id: str
 
 
+class Evidence(BaseModel):
+    field: str
+    value: object
+
+
+class AdviceOut(BaseModel):
+    report_id: str
+    action: str
+    reason: str
+    evidence: list[Evidence]
+    confidence: float
+    status: str                      # pending | accepted | rejected
+    decision_comment: str | None = None
+    decided_at: str | None = None
+
+
+class Decision(BaseModel):
+    choice: str = Field(pattern="^(accept|reject)$")
+    comment: str = Field(min_length=1)
+
+
+def serialize_advice(rec: AdviceRecord) -> AdviceOut:
+    return AdviceOut(
+        report_id=rec.report_id,
+        action=rec.action,
+        reason=rec.reason,
+        evidence=rec.evidence,
+        confidence=rec.confidence,
+        status=rec.status,
+        decision_comment=rec.decision_comment,
+        decided_at=rec.decided_at.replace(tzinfo=None).isoformat() if rec.decided_at else None,
+    )
+
+
 class ReportOut(BaseModel):
     id: str
     organization_id: str
@@ -88,12 +124,14 @@ def serialize(job: Job) -> ReportOut:
 
 
 def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None,
-               source: ReviewsSource | None = None) -> FastAPI:
+               source: ReviewsSource | None = None,
+               agent: AdviceAgent | None = None) -> FastAPI:
     # префикс /api/v1 добавляется на прокси или через root_path при деплое
     app = FastAPI(title="Вердикт, сервис разбора отзывов")
     install_error_handlers(app)
     dispatcher = dispatcher or build_dispatcher()
     source = source or BuiltInSource()
+    agent = agent or AdviceAgent()
 
     _recover_on_startup(store_factory())
 
@@ -185,6 +223,88 @@ def create_app(store_factory: StoreFactory, dispatcher: Dispatcher | None = None
             raise DomainError("отчёт не найден", code="report_not_found", field=report_id)
         request.state.job_id = job.id
         return serialize(job)
+
+    @app.post("/reports/{report_id}/advice", status_code=201, response_model=AdviceOut)
+    def create_advice(
+        report_id: str,
+        request: Request,
+        response: Response,
+        store: SqlStore = Depends(get_store),
+    ):
+        job = store.get(report_id)
+        if job is None:
+            event("advice_rejected", "create_advice", request.state.correlation_id,
+                  job_id=report_id, error_code="report_not_found")
+            raise DomainError("отчёт не найден", code="report_not_found",
+                              field=report_id)
+        if not job.finished:
+            event("advice_rejected", "create_advice", request.state.correlation_id,
+                  job_id=report_id, error_code="job_not_finished")
+            raise DomainError(
+                "отчёт ещё выполняется, анализ недоступен",
+                code="job_not_finished", field=report_id)
+
+        existing = store.get_advice(report_id)
+        if existing is not None:
+            response.status_code = 200   # уже есть: повтор идемпотентен
+            event("advice_returned", "create_advice", request.state.correlation_id,
+                  job_id=report_id)
+            return serialize_advice(existing)
+
+        context = build_context(job)
+        try:
+            raw = agent.advise(context)
+            advice = validate_advice(raw, context)
+        except (InvalidAdvice, AgentTimedOut) as exc:
+            event("advice_rejected", "create_advice", request.state.correlation_id,
+                  job_id=report_id, error_code=exc.code)
+            raise
+        rec = store.save_advice(report_id, advice)
+        event("advice_created", "create_advice", request.state.correlation_id,
+              job_id=report_id, outcome="ok")
+        return serialize_advice(rec)
+
+    @app.get("/reports/{report_id}/advice", response_model=AdviceOut)
+    def get_advice(report_id: str, request: Request,
+                   store: SqlStore = Depends(get_store)):
+        rec = store.get_advice(report_id)
+        if rec is None:
+            event("advice_rejected", "get_advice", request.state.correlation_id,
+                  job_id=report_id, error_code="advice_not_found")
+            raise DomainError("предложение ещё не запрошено",
+                              code="advice_not_found", field=report_id)
+        event("advice_returned", "get_advice", request.state.correlation_id,
+              job_id=report_id)
+        return serialize_advice(rec)
+
+    @app.post("/reports/{report_id}/advice/decision", response_model=AdviceOut)
+    def decide(
+        report_id: str,
+        body: Decision,
+        request: Request,
+        store: SqlStore = Depends(get_store),
+    ):
+        rec = store.get_advice(report_id)
+        if rec is None:
+            event("advice_rejected", "decide", request.state.correlation_id,
+                  job_id=report_id, error_code="advice_not_found")
+            raise DomainError("предложения нет, решать нечего",
+                              code="advice_not_found", field=report_id)
+        if rec.status != "pending":
+            if rec.decision_comment == body.comment and \
+                    rec.status == ("accepted" if body.choice == "accept" else "rejected"):
+                event("advice_returned", "decide", request.state.correlation_id,
+                      job_id=report_id)   # повтор того же решения: идемпотентно
+                return serialize_advice(rec)
+            event("advice_rejected", "decide", request.state.correlation_id,
+                  job_id=report_id, error_code="advice_conflict")
+            raise DomainError(
+                "решение уже зафиксировано, смена выбора или комментария запрещена",
+                code="advice_conflict", field=report_id)
+        rec = store.save_decision(report_id, body.choice, body.comment)
+        event("advice_decided", "decide", request.state.correlation_id,
+              job_id=report_id, outcome=body.choice)
+        return serialize_advice(rec)
 
     @app.post("/reports/{report_id}/cancel", response_model=ReportOut)
     def cancel_report(report_id: str, request: Request, store: SqlStore = Depends(get_store)):
